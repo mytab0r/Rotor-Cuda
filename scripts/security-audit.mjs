@@ -5,6 +5,7 @@
 //
 // Usage:
 //   node scripts/security-audit.mjs [reports-dir] [--dry-run]
+//   node scripts/security-audit.mjs --ignores
 //
 // Reports expected in reports-dir (all optional; a missing one is reported):
 //   cargo-audit.json                     `cargo audit --json`
@@ -17,16 +18,19 @@
 //   GITHUB_RUN_URL            link to the workflow run
 //   GITHUB_SHA                audited commit
 //   DRY_RUN                   "true" prints the body and makes no API call
+//   RUSTSEC_IGNORE_FILE       reviewer registry path (default: .github/rustsec-ignore.json)
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const ISSUE_TITLE = "Security audit: weekly dependency report";
 const ISSUE_MARKER = "<!-- security-audit-tracking -->";
 
 function usage() {
   process.stdout.write(
-    "usage: node scripts/security-audit.mjs [reports-dir] [--dry-run]\n",
+    "usage: node scripts/security-audit.mjs [reports-dir] [--dry-run]\n" +
+      "       node scripts/security-audit.mjs --ignores\n",
   );
 }
 
@@ -35,9 +39,60 @@ function parseArgs(argv) {
     usage();
     process.exit(0);
   }
+  const ignores = argv.includes("--ignores");
   const dryRun = argv.includes("--dry-run") || process.env.DRY_RUN === "true";
   const dir = argv.find((arg) => !arg.startsWith("-")) || "reports";
-  return { dir, dryRun };
+  return { dir, dryRun, ignores };
+}
+
+const IGNORE_FILE =
+  process.env.RUSTSEC_IGNORE_FILE ||
+  fileURLToPath(new URL("../.github/rustsec-ignore.json", import.meta.url));
+
+function fail(message) {
+  process.stderr.write(`security-audit: ${IGNORE_FILE}: ${message}\n`);
+  process.exit(1);
+}
+
+function loadIgnores() {
+  if (!existsSync(IGNORE_FILE)) return [];
+  let data;
+  try {
+    data = JSON.parse(readFileSync(IGNORE_FILE, "utf8"));
+  } catch (error) {
+    fail(error.message);
+  }
+  if (!Array.isArray(data?.advisories)) fail("advisories must be an array");
+  for (const entry of data.advisories) {
+    if (!entry || typeof entry.id !== "string" || entry.id.trim() === "") {
+      fail("every advisory needs a non-empty id");
+    }
+  }
+  const seen = new Set();
+  return data.advisories.filter((entry) => {
+    const id = entry?.id;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function hasExpires(entry) {
+  if (typeof entry.expires !== "string") return false;
+  const value = entry.expires.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+function isExpired(entry) {
+  return hasExpires(entry) && entry.expires.trim() < today();
+}
+
+function isUsableReport(report) {
+  return !report.missing && !report.invalid && !report.data?.error;
 }
 
 function readReport(dir, name) {
@@ -54,7 +109,25 @@ function cell(value) {
   return String(value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
-function cargoSection(report) {
+function reportedAdvisories(report) {
+  if (report.missing || report.invalid || report.data?.error) return [];
+  const vulnerabilities = report.data?.vulnerabilities ?? {};
+  const lists = [
+    Array.isArray(vulnerabilities.list) ? vulnerabilities.list : [],
+    Array.isArray(vulnerabilities.ignored) ? vulnerabilities.ignored : [],
+  ];
+  const seen = new Set();
+  const advisories = [];
+  for (const item of lists.flat()) {
+    const id = item.advisory?.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    advisories.push(item);
+  }
+  return advisories;
+}
+
+function cargoSection(report, ignores) {
   if (report.missing) {
     return ["_No cargo-audit report was uploaded (the job failed or was skipped)._"];
   }
@@ -65,23 +138,25 @@ function cargoSection(report) {
     return [`_cargo-audit failed: ${cell(report.data.error)}_`];
   }
 
-  const vulnerabilities = report.data?.vulnerabilities ?? {};
-  const list = Array.isArray(vulnerabilities.list) ? vulnerabilities.list : [];
+  const ignoredIds = new Set(ignores.map((entry) => entry.id));
+  const active = reportedAdvisories(report).filter(
+    (item) => !ignoredIds.has(item.advisory?.id),
+  );
   const warnings = report.data?.warnings ?? {};
   const unmaintained = Array.isArray(warnings.unmaintained) ? warnings.unmaintained.length : 0;
   const unsound = Array.isArray(warnings.unsound) ? warnings.unsound.length : 0;
   const yanked = Array.isArray(warnings.yanked) ? warnings.yanked.length : 0;
 
   const lines = [];
-  if (!vulnerabilities.found || list.length === 0) {
+  if (active.length === 0) {
     lines.push("No known RustSec advisories.");
   } else {
-    lines.push(`**${list.length} advisory(ies).**`, "");
+    lines.push(`**${active.length} advisory(ies).**`, "");
     lines.push(
       "| Advisory | Package | Severity | Title | Patched | Link |",
       "| --- | --- | --- | --- | --- | --- |",
     );
-    for (const item of list) {
+    for (const item of active) {
       const advisory = item.advisory ?? {};
       const pkg = item.package ?? {};
       const patched = Array.isArray(item.versions?.patched) && item.versions.patched.length > 0
@@ -100,6 +175,33 @@ function cargoSection(report) {
   if (yanked) warningBits.push(`${yanked} yanked`);
   if (warningBits.length > 0) {
     lines.push("", `Warnings (not failure): ${warningBits.join(", ")}.`);
+  }
+  return lines;
+}
+
+function ignoreStatus(entry, reportedIds, reportUsable) {
+  if (isExpired(entry)) return `EXPIRED ${entry.expires} — fix or extend`;
+  if (!hasExpires(entry)) return "no expires date — add one";
+  if (reportUsable && !reportedIds.has(entry.id)) {
+    return "not reported now — remove the entry";
+  }
+  return "reviewed";
+}
+
+function ignoresSection(ignores, reportedIds, reportUsable) {
+  if (ignores.length === 0) return [];
+  const lines = [
+    "",
+    "**Reviewed ignores.**",
+    "",
+    "| Advisory | Package | Reason | Expires | Status |",
+    "| --- | --- | --- | --- | --- |",
+  ];
+  for (const entry of ignores) {
+    lines.push(
+      `| ${cell(entry.id)} | ${cell(entry.package)} | ${cell(entry.reason)} | ` +
+        `${cell(entry.expires)} | ${cell(ignoreStatus(entry, reportedIds, reportUsable))} |`,
+    );
   }
   return lines;
 }
@@ -151,11 +253,17 @@ function npmSection(report, label) {
   return lines;
 }
 
-function buildBody(reports) {
+function buildBody(reports, ignores) {
   const run = process.env.GITHUB_RUN_URL || "(local run)";
   const repo = process.env.GITHUB_REPOSITORY || "(unknown repository)";
   const sha = process.env.GITHUB_SHA || "(unknown commit)";
   const generated = new Date().toISOString();
+  const cargoUsable = isUsableReport(reports.cargo);
+  const reportedIds = new Set(
+    (cargoUsable ? reportedAdvisories(reports.cargo) : []).map(
+      (item) => item.advisory.id,
+    ),
+  );
 
   return [
     ISSUE_MARKER,
@@ -172,7 +280,8 @@ function buildBody(reports) {
     "",
     "## Rust — `cargo audit`",
     "",
-    ...cargoSection(reports.cargo),
+    ...cargoSection(reports.cargo, ignores),
+    ...ignoresSection(ignores, reportedIds, cargoUsable),
     "",
     "## npm — `web/` (`npm audit --omit=dev --audit-level=high`)",
     "",
@@ -185,7 +294,7 @@ function buildBody(reports) {
     "## Triage",
     "",
     "- A RustSec advisory: update the crate, or record a reviewed `ignore` in",
-    "  the audit workflow with a reason and an expiry.",
+    "  `.github/rustsec-ignore.json` with a reason and an expiry.",
     "- An npm advisory: bump the dependency; `web/` has a lockfile and the",
     "  Astro build is the gate.",
     "- Keep this issue open. The next scheduled run rewrites the body; closing",
@@ -253,15 +362,33 @@ async function upsertIssue(body, dryRun) {
   process.stdout.write(`created issue #${created.number}\n`);
 }
 
-const { dir, dryRun } = parseArgs(process.argv.slice(2));
+const { dir, dryRun, ignores: ignoresMode } = parseArgs(process.argv.slice(2));
+const ignores = loadIgnores();
+
+if (ignoresMode) {
+  process.stdout.write(`${ignores.map((entry) => entry.id).join(" ")}\n`);
+  process.exit(0);
+}
+
+const needsAction = ignores.filter((entry) => isExpired(entry) || !hasExpires(entry));
 const reports = {
   cargo: readReport(dir, "cargo-audit.json"),
   web: readReport(dir, "npm-web.json"),
   cloudflare: readReport(dir, "npm-cloudflare.json"),
 };
-const body = buildBody(reports);
+const body = buildBody(reports, ignores);
 
-upsertIssue(body, dryRun).catch((error) => {
-  process.stderr.write(`security-audit: ${error.message}\n`);
-  process.exit(1);
-});
+upsertIssue(body, dryRun)
+  .then(() => {
+    if (needsAction.length > 0) {
+      process.stderr.write(
+        `security-audit: ignore(s) need action (expired or no expires date): ` +
+          `${needsAction.map((entry) => entry.id).join(", ")}\n`,
+      );
+      process.exit(1);
+    }
+  })
+  .catch((error) => {
+    process.stderr.write(`security-audit: ${error.message}\n`);
+    process.exit(1);
+  });

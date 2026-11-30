@@ -33,7 +33,14 @@ jobs:
       - name: Run cargo audit as JSON
         run: |
           set +e
-          cargo audit --json > cargo-audit.json
+          ignores=$(node scripts/security-audit.mjs --ignores)
+          if [ $? -ne 0 ]; then
+            echo "::error::cannot read .github/rustsec-ignore.json"
+            exit 1
+          fi
+          args=()
+          for id in $ignores; do args+=(--ignore "$id"); done
+          cargo audit --json "${args[@]}" > cargo-audit.json
           code=$?
           echo "cargo audit exit: $code"
           if [ ! -s cargo-audit.json ]; then

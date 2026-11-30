@@ -62,6 +62,16 @@ The label is `security`; the path picks the project `Area`:
 The native issue Type is `Bug`. The release milestone is matched by area; a
 missing milestone in `data/milestones.json` is created from that file.
 
+## Reviewed RustSec ignores
+
+An advisory that is real but unreachable in every artifact this repository
+builds is recorded in `.github/rustsec-ignore.json`, never silenced: each entry
+carries `id`, `package`, `reason`, `evidence`, `owner` and `expires`. The weekly
+report prints every entry in a **Reviewed ignores** table with its status. An
+expired entry fails the scheduled job (never a PR) and forces upgrade-or-renew;
+an entry whose advisory no longer appears is marked for removal. The `cargo`
+job passes the ids to `cargo audit --ignore` via `node scripts/security-audit.mjs --ignores`.
+
 ## Severity to priority
 
 | Alert severity | Project Priority | Project Severity |

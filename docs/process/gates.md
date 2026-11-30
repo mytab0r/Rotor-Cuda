@@ -24,7 +24,7 @@ wall-clock time on one PR; "required" means a red result blocks the merge
 | Lighthouse budgets | `npx @lhci/cli@0.16.1 autorun --config=lighthouserc.json` (`lighthouse.yml`) | performance/accessibility/best-practices/SEO below 0.9, JS > 60 KB per route, total > 400 KB on `/` and a chain page. `errors-in-console` is skipped because the static-local run has no analytics backend | ~2–3 min | advisory until 2026-12-08 |
 | CodeQL | `.github/workflows/codeql.yml` | static-analysis findings | ~2–5 min | required |
 | security alert routing | `.github/workflows/security-alerts-sync.yml` (daily) | an open Code scanning, Dependabot or secret-scanning alert without one tracking issue; closes the issue on fix/dismissal | daily, no PR cost | required |
-| dependency audit | `.github/workflows/audit.yml` (weekly) | RustSec/npm advisories; one tracking issue | weekly, no PR cost | advisory |
+| dependency audit | `.github/workflows/audit.yml` (weekly) | RustSec/npm advisories; one tracking issue; reviewed ignores expire | weekly, no PR cost | advisory |
 | dead links | `.github/workflows/links.yml` (weekly, lychee 0.24.2) | dead links under `docs/**` and `web/src/**`; one tracking issue | weekly, no PR cost | advisory |
 | Dependabot | `.github/dependabot.yml` (weekly) | out-of-date Cargo, npm and action dependencies | weekly, no PR cost | advisory (no automerge) |
 | SBOM | `cargo cyclonedx` + `cyclonedx-npm` in `rust-release.yml` → `sbom` | missing/incorrect CycloneDX SBOM release assets | release tags only | required for a release |
