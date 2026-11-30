@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.2](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.1...v2.8.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **ci:** extract the nested lychee binary in the weekly links job ([#564](https://github.com/mytab0r/Rotor-Cuda/issues/564)) ([1b3019a](https://github.com/mytab0r/Rotor-Cuda/commit/1b3019a26ac778f28e911ff9656c3978de037efc))
+
 ## [2.8.1](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.0...v2.8.1) (2026-11-25)
 
 
