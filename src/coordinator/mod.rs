@@ -124,6 +124,8 @@ const WALLET_SIGN_JS: &str = include_str!("../../apps/site/wallet-sign.js");
 const WALLET_EVM_JS: &str = include_str!("../../apps/site/wallet-evm.js");
 const WALLET_TRON_JS: &str = include_str!("../../apps/site/wallet-tron.js");
 const WALLET_SWAP_JS: &str = include_str!("../../apps/site/wallet-swap.js");
+const WALLET_SWEEP_JS: &str = include_str!("../../apps/site/wallet-sweep.js");
+const WALLET_SWEEP_RUN_JS: &str = include_str!("../../apps/site/wallet-sweep-run.js");
 const WALLET_BTC_JS: &str = include_str!("../../apps/site/wallet-btc.js");
 const WALLET_HISTORY_JS: &str = include_str!("../../apps/site/wallet-history.js");
 const WALLET_SECURITY_JS: &str = include_str!("../../apps/site/wallet-security.js");
@@ -2041,6 +2043,14 @@ fn static_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         )),
         "/wallet-swap.js" => Some((
             WALLET_SWAP_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/wallet-sweep.js" => Some((
+            WALLET_SWEEP_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/wallet-sweep-run.js" => Some((
+            WALLET_SWEEP_RUN_JS.as_bytes(),
             "application/javascript; charset=utf-8",
         )),
         "/wallet-btc.js" => Some((

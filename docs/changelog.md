@@ -9,6 +9,16 @@ answer).
 
 ## Unreleased
 
+### Wallet
+
+- **Sweep a wallet to one address** from the cabinet wallet: pick an unlocked
+  key and one destination, tick the EVM mainnets or TRON mainnet to clear, and
+  review the whole set before signing. The page reads the native and USDT/USDC
+  balances, plans the fees up front (tokens first, native last), shows what
+  leaves and what arrives on every network, then signs each step locally and
+  waits for its receipt. A failed step stops that network and shows the
+  provider’s answer verbatim; nothing is retried. (ROT-587)
+
 ### Site
 
 - Every chain row on `/key/<hex>` and in the private-key and mnemonic

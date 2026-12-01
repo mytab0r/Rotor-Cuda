@@ -139,6 +139,11 @@
     swapReviewEntryId: null,
     swapPreparing: false,
     swapSending: false,
+    sweepPlan: null,
+    sweepResult: null,
+    sweepPreparing: false,
+    sweepSending: false,
+    sweepRenderedEntryId: null,
     approvalsScanning: false,
     approvalsScan: null,
     approvalsScanEntryId: null,
@@ -168,6 +173,11 @@
   var evmSend = window.RotorEvmSend;
   var tronWallet = window.RotorTronWallet;
   var swap = window.RotorSwap;
+  var sweep = window.RotorSweep;
+  var sweepRun = window.RotorSweepRun;
+  var balanceProviders = window.RotorBalanceProviders;
+  var balanceCache = window.RotorBalanceCache;
+  var keyTools = window.RotorKeyTools;
   var btcSend = window.RotorBtcSend;
   var historyApi = window.RotorWalletHistory;
   var signApi = window.RotorWalletSign;
@@ -310,6 +320,25 @@
   var swapApproveHashEl = byId('wallet-swap-approve-hash');
   var swapExplorerLink = byId('wallet-swap-explorer');
   var swapSignedEl = byId('wallet-swap-signed');
+
+  /* Sweep card. It reuses the planner, the existing send builders, the TRON
+   * codec and the one mainnet arm; it never holds a private key. */
+  var sweepCard = byId('wallet-sweep-card');
+  var sweepForm = byId('wallet-sweep-form');
+  var sweepEntrySelect = byId('wallet-sweep-entry');
+  var sweepFromLine = byId('wallet-sweep-from');
+  var sweepToInput = byId('wallet-sweep-to');
+  var sweepChainsBox = byId('wallet-sweep-chains');
+  var sweepPlanButton = byId('wallet-sweep-plan');
+  var sweepStatus = byId('wallet-sweep-status');
+  var sweepReviewBox = byId('wallet-sweep-review');
+  var sweepReviewList = byId('wallet-sweep-review-list');
+  var sweepReviewWarnings = byId('wallet-sweep-review-warnings');
+  var sweepConfirmButton = byId('wallet-sweep-confirm');
+  var sweepCancelButton = byId('wallet-sweep-cancel');
+  var sweepResultBox = byId('wallet-sweep-result');
+  var sweepResultNote = byId('wallet-sweep-result-note');
+  var sweepResultRows = byId('wallet-sweep-result-rows');
 
   /* ERC-20 approvals panel. It reuses the send entry, network and provider
    * controls; it never holds a private key. */
@@ -1971,6 +2000,9 @@
     if (state.unlocked && swapEntrySelect && swapEntrySelect.value === entry.id) {
       updateSwapFrom();
     }
+    if (state.unlocked && sweepEntrySelect && sweepEntrySelect.value === entry.id) {
+      updateSweepFrom();
+    }
     if (!securityRunning && securityCatalog && state.unlocked) renderSecurity();
   }
 
@@ -3287,20 +3319,34 @@
     var network = selectedNetwork();
     var sendNeedsArm = !!network && !network.testnet;
     var swapNeedsArm = !!(swapCard && !swapCard.hidden && !swapIsTestnet() && state.unlocked);
-    sendArmedRow.hidden = !(sendNeedsArm || swapNeedsArm);
+    var sweepNeedsArm = !!(sweepCard && !sweepCard.hidden && state.unlocked);
+    sendArmedRow.hidden = !(sendNeedsArm || swapNeedsArm || sweepNeedsArm);
   }
 
   /* Keep the arm row reachable when the send card is hidden: append the same
-   * node to the swap card, then move it back before its original anchor. The
-   * element is never cloned, so there is exactly one checkbox and one state. */
+   * node to the swap card, then the sweep card, and move it back before its
+   * original anchor. The element is never cloned, so there is exactly one
+   * checkbox and one state. */
   function placeSendArmRow() {
-    if (!sendArmedRow || !swapCard || !sendForm) return;
-    var intoSwap = !!(sendCard && sendCard.hidden && !swapCard.hidden);
-    if (intoSwap) {
-      if (sendArmedRow.parentNode !== swapCard) {
-        swapCard.insertBefore(sendArmedRow, swapForm || null);
+    if (!sendArmedRow || !sendForm) return;
+    if (sendCard && sendCard.hidden) {
+      var target = null;
+      var targetForm = null;
+      if (swapCard && !swapCard.hidden) {
+        target = swapCard;
+        targetForm = swapForm;
+      } else if (sweepCard && !sweepCard.hidden) {
+        target = sweepCard;
+        targetForm = sweepForm;
       }
-    } else if (sendArmedRow.parentNode !== sendForm) {
+      if (target) {
+        if (sendArmedRow.parentNode !== target) {
+          target.insertBefore(sendArmedRow, targetForm || null);
+        }
+        return;
+      }
+    }
+    if (sendArmedRow.parentNode !== sendForm) {
       var anchor = sendArmAnchor && sendArmAnchor.parentNode === sendForm
         ? sendArmAnchor
         : null;
@@ -3446,6 +3492,7 @@
     renderBtcSend();
     renderApprovals();
     renderSwap();
+    renderSweep();
     if (!sendCard || (!evmSend && !tronWallet)) return;
     var available = allSendEntries();
     if (state.review && !available.some(function (entry) {
@@ -3793,6 +3840,16 @@
   var SWAP_APPROVE_WAIT_MS = 90000;
   var SWAP_APPROVE_POLL_MS = 3000;
   var swapAgeTimer = null;
+
+  /* Sweep constants. The TRON native transfer has no energy estimate; it pays
+   * bandwidth, so one TRX is reserved as the cap and any unused part stays on
+   * the source address. The EVM receipt wait matches the chains' finality in
+   * this slice; a timeout stops the sweep instead of retrying. */
+  var SWEEP_POLL_MS = 3000;
+  var SWEEP_EVM_RECEIPT_WAIT_MS = 120000;
+  var SWEEP_TRON_RECEIPT_WAIT_MS = 90000;
+  var TRON_NATIVE_FEE_SUN = 1000000n;
+  var SWEEP_ONE_WEI = '0.000000000000000001';
 
   function swapConfig() {
     var chain = SSOT_CHAINS && SSOT_CHAINS.bySlug ? SSOT_CHAINS.bySlug.tron : null;
@@ -4606,6 +4663,988 @@
     if (explorer) swapExplorerLink.focus();
   }
 
+  /* ------------------------------------------------------------------ sweep */
+
+  function sweepSleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function selectedSweepEntry() {
+    if (!sweepEntrySelect) return null;
+    return entryById(sweepEntrySelect.value);
+  }
+
+  function sweepEntryFamily(entry) {
+    var chain = entry && SSOT_CHAINS.bySlug[entry.chain];
+    return chain ? chain.family : '';
+  }
+
+  function sweepSelectedChains(entry) {
+    if (!sweepRun || !entry || !sweepChainsBox) return [];
+    var wanted = {};
+    var boxes = sweepChainsBox.querySelectorAll('input[data-sweep-chain]');
+    for (var i = 0; i < boxes.length; i += 1) {
+      if (boxes[i].checked) wanted[boxes[i].value] = true;
+    }
+    return sweepRun.chainsForEntry(entry.chain, SSOT_CHAINS).filter(function (chain) {
+      return wanted[chain.slug] === true;
+    });
+  }
+
+  function updateSweepFrom() {
+    if (!sweepFromLine) return;
+    var entry = selectedSweepEntry();
+    if (!entry) {
+      sweepFromLine.textContent = 'Select a key to see its sweep address.';
+      return;
+    }
+    var derived = state.derived[entry.id];
+    if (derived && derived.address) {
+      sweepFromLine.textContent = 'From: ' + derived.address +
+        (sweepEntryFamily(entry) === 'evm' ? ' (the same address on every EVM network)' : '');
+      return;
+    }
+    if (derived && derived.error) {
+      sweepFromLine.textContent = 'Address unavailable: ' + derived.error;
+      return;
+    }
+    sweepFromLine.textContent = 'Deriving address…';
+    deriveEntry(entry, state.generation);
+  }
+
+  function renderSweepChains(entry) {
+    if (!sweepChainsBox) return;
+    sweepChainsBox.textContent = '';
+    sweepRun.chainsForEntry(entry.chain, SSOT_CHAINS).forEach(function (chain) {
+      var label = document.createElement('label');
+      label.className = 'wallet-check';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = chain.slug;
+      input.checked = true;
+      input.setAttribute('data-sweep-chain', chain.slug);
+      input.addEventListener('change', function () {
+        invalidateSweepPlan('The network selection changed; plan the sweep again.');
+        clearSweepResult();
+      });
+      var text = document.createElement('span');
+      text.textContent = chain.name;
+      label.appendChild(input);
+      label.appendChild(text);
+      sweepChainsBox.appendChild(label);
+    });
+  }
+
+  function clearSweepResult() {
+    state.sweepResult = null;
+    if (sweepResultBox) sweepResultBox.hidden = true;
+    if (sweepResultRows) sweepResultRows.textContent = '';
+    if (sweepResultNote) sweepResultNote.textContent = '';
+  }
+
+  function invalidateSweepPlan(message) {
+    state.sweepPlan = null;
+    if (sweepReviewBox) sweepReviewBox.hidden = true;
+    if (sweepConfirmButton) sweepConfirmButton.disabled = true;
+    setError('wallet-sweep-confirm-error', '');
+    if (message && sweepStatus) sweepStatus.textContent = message;
+  }
+
+  function resetSweep() {
+    state.sweepPlan = null;
+    state.sweepResult = null;
+    state.sweepPreparing = false;
+    state.sweepSending = false;
+    state.sweepRenderedEntryId = null;
+    if (sweepForm) sweepForm.reset();
+    if (sweepToInput) sweepToInput.setAttribute('aria-invalid', 'false');
+    if (sweepChainsBox) sweepChainsBox.textContent = '';
+    if (sweepEntrySelect) sweepEntrySelect.textContent = '';
+    if (sweepReviewBox) sweepReviewBox.hidden = true;
+    if (sweepReviewList) sweepReviewList.textContent = '';
+    if (sweepReviewWarnings) {
+      sweepReviewWarnings.textContent = '';
+      sweepReviewWarnings.hidden = true;
+    }
+    clearSweepResult();
+    setError('wallet-sweep-error', '');
+    setError('wallet-sweep-to-error', '');
+    setError('wallet-sweep-confirm-error', '');
+    if (sweepStatus) sweepStatus.textContent = '';
+    if (sweepCard) sweepCard.hidden = true;
+    setSweepBusy(false);
+  }
+
+  function setSweepBusy(busy, message) {
+    var blocked = !!busy || state.sweepSending;
+    if (sweepPlanButton) sweepPlanButton.disabled = blocked;
+    if (sweepConfirmButton) {
+      sweepConfirmButton.disabled = blocked || !state.sweepPlan || !state.sweepPlan.executable;
+    }
+    if (sweepStatus && message !== undefined) sweepStatus.textContent = message;
+  }
+
+  function renderSweep() {
+    if (!sweepCard) return;
+    var available = allSendEntries();
+    var ready = !!(sweep && sweepRun && balanceProviders && balanceCache && keyTools &&
+      evmSend && tronWallet);
+    if (!ready || !state.unlocked || !available.length) {
+      sweepCard.hidden = true;
+      if (state.sweepPlan || state.sweepResult) resetSweep();
+      placeSendArmRow();
+      updateSendArmedRow();
+      return;
+    }
+    sweepCard.hidden = false;
+    var previous = sweepEntrySelect.value;
+    var entry = null;
+    for (var i = 0; i < available.length; i += 1) {
+      if (available[i].id === previous) { entry = available[i]; break; }
+    }
+    if (!entry) entry = available[0];
+    sweepEntrySelect.textContent = '';
+    available.forEach(function (candidate) {
+      var option = document.createElement('option');
+      option.value = candidate.id;
+      option.textContent = (candidate.label || chainLabel(candidate.chain)) + ' · ' +
+        chainLabel(candidate.chain);
+      sweepEntrySelect.appendChild(option);
+    });
+    sweepEntrySelect.value = entry.id;
+
+    if (state.sweepRenderedEntryId !== entry.id) {
+      var previousEntry = state.sweepRenderedEntryId
+        ? entryById(state.sweepRenderedEntryId)
+        : null;
+      var familyChanged = !!previousEntry &&
+        sweepEntryFamily(previousEntry) !== sweepEntryFamily(entry);
+      state.sweepRenderedEntryId = entry.id;
+      renderSweepChains(entry);
+      if (familyChanged) {
+        sweepToInput.value = '';
+        setError('wallet-sweep-to-error', '');
+        sweepToInput.setAttribute('aria-invalid', 'false');
+      }
+      if (state.sweepPlan) invalidateSweepPlan('The selected key changed; plan the sweep again.');
+      clearSweepResult();
+    }
+    updateSweepFrom();
+    placeSendArmRow();
+    updateSendArmedRow();
+  }
+
+  /* Snapshot reads go through the shared balance provider path. A balance that
+   * could not be read is an error for that chain, never a zero. */
+  function sweepMeta(chain) {
+    var meta = balanceProviders.metaFor(chain.slug);
+    if (!meta) throw new Error('No balance provider is configured for ' + chain.name + '.');
+    return meta;
+  }
+
+  async function readSweepSnapshot(chain, address) {
+    var result = await balanceProviders.fetchProvider(sweepMeta(chain), [address]);
+    var failure = result && result.errors ? result.errors[address] : null;
+    if (failure) {
+      throw new Error('Reading the balances on ' + chain.name + ' failed: ' + failure);
+    }
+    var value = result && result.values ? result.values[address] : null;
+    if (!value || typeof value.balance !== 'string') {
+      throw new Error('The provider returned no native balance for ' + chain.name + '.');
+    }
+    var native = BigInt(value.balance);
+    var tokens = [];
+    var wanted = sweepRun.stablecoinsForChain(chain);
+    for (var index = 0; index < wanted.length; index += 1) {
+      var token = wanted[index];
+      var read = null;
+      var reads = Array.isArray(value.tokens) ? value.tokens : [];
+      for (var j = 0; j < reads.length; j += 1) {
+        if (reads[j] && reads[j].symbol === token.symbol) { read = reads[j]; break; }
+      }
+      if (!read) {
+        throw new Error('The ' + token.symbol + ' balance on ' + chain.name +
+          ' was not returned by the provider.');
+      }
+      if (read.error) {
+        throw new Error('The ' + token.symbol + ' balance on ' + chain.name +
+          ' could not be read: ' + read.error);
+      }
+      if (typeof read.amount !== 'string' || !/^\d+$/.test(read.amount)) {
+        throw new Error('The ' + token.symbol + ' balance on ' + chain.name +
+          ' is not an atomic-unit integer.');
+      }
+      tokens.push({
+        symbol: token.symbol,
+        address: token.address,
+        decimals: token.decimals,
+        amount: read.amount
+      });
+    }
+    return { native: native, tokens: tokens };
+  }
+
+  function sweepSnapshotEmpty(snapshot) {
+    if (!snapshot || snapshot.native !== 0n) return false;
+    for (var i = 0; i < snapshot.tokens.length; i += 1) {
+      if (BigInt(snapshot.tokens[i].amount) !== 0n) return false;
+    }
+    return true;
+  }
+
+  function evmSweepPrepare(network, from, destination, token, valueText) {
+    return evmSend.prepareTransaction({
+      form: {
+        to: destination,
+        token: token || '',
+        value: valueText,
+        data: '',
+        gasLimit: '',
+        maxFee: '',
+        priorityFee: '',
+        feeLimit: ''
+      },
+      from: from,
+      fetchJson: rpcFetchJson,
+      providerUrl: null,
+      expectedChainId: network.chainId,
+      mainnetArmed: isMainnetArmed(),
+      unsigned: unsignedTx
+    });
+  }
+
+  function evmReviewFee(review) {
+    return review.gasLimit * review.maxFeeWei;
+  }
+
+  /* The planner applies the same 20% buffer to a token fee that the send path
+   * applies to an estimated gas limit, so the planner receives the raw
+   * estimate and not the already-buffered limit. */
+  function evmReviewRawFee(review) {
+    var gas = review.gasEstimate === null || review.gasEstimate === undefined
+      ? review.gasLimit
+      : review.gasEstimate;
+    return gas * review.maxFeeWei;
+  }
+
+  async function planEvmChain(chain, entry, from, destination) {
+    var network = evmSend.networkBySlug(chain.slug);
+    if (!network) throw new Error('The EVM network "' + chain.slug + '" is not in the wallet table.');
+    var snapshot = await readSweepSnapshot(chain, from);
+    if (sweepSnapshotEmpty(snapshot)) return { chain: chain, family: 'evm', empty: true };
+    var nativeReview = await evmSweepPrepare(network, from, destination, null, SWEEP_ONE_WEI);
+    var nativeFee = evmReviewFee(nativeReview);
+    var tokenFee = 0n;
+    for (var index = 0; index < snapshot.tokens.length; index += 1) {
+      var token = snapshot.tokens[index];
+      var amount = BigInt(token.amount);
+      if (amount === 0n) continue;
+      var tokenReview = await evmSweepPrepare(network, from, destination, token.address,
+        AMOUNT.formatUnits(amount, token.decimals));
+      var fee = evmReviewRawFee(tokenReview);
+      if (fee > tokenFee) tokenFee = fee;
+    }
+    var plan = sweep.planChain({
+      chain: chain.slug,
+      nativeSymbol: chain.symbol,
+      native: snapshot.native.toString(),
+      nativeDecimals: chain.decimals,
+      minNativeSend: '1',
+      tokens: snapshot.tokens.map(function (token) {
+        return {
+          symbol: token.symbol,
+          address: token.address,
+          decimals: token.decimals,
+          amount: token.amount
+        };
+      }),
+      fees: { nativeTransfer: nativeFee.toString(), tokenTransfer: tokenFee.toString() }
+    });
+    return {
+      chain: chain,
+      family: 'evm',
+      empty: false,
+      network: network,
+      snapshot: snapshot,
+      plan: plan
+    };
+  }
+
+  function tronSweepNetwork() {
+    return tronWallet.tronNetworkBySlug('tron');
+  }
+
+  function tronProviderList(network) {
+    return tronWallet.tronProviderOrder(network, null);
+  }
+
+  function tronPost(provider, path, body) {
+    return rpcFetchJson(tronWallet.tronEndpoint(provider, path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body)
+    });
+  }
+
+  /* A TRC-20 balance through the shared key-tools body builder and the shared
+   * decoder; no second provider path. */
+  async function readTronTokenBalance(network, address, token) {
+    var body = keyTools.tronConstantBody(address, token.address);
+    var providers = tronProviderList(network);
+    var lastError = null;
+    for (var index = 0; index < providers.length; index += 1) {
+      try {
+        var response = await tronPost(providers[index], '/wallet/triggerconstantcontract', body);
+        var amount = balanceCache.parseTronConstant(response);
+        if (amount !== null) return amount;
+        lastError = new Error('the token balance call returned no value');
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw new Error('Reading the ' + token.symbol + ' balance on TRON failed: ' +
+      errorText(lastError));
+  }
+
+  async function readTronSnapshot(address) {
+    var chain = SSOT_CHAINS.bySlug.tron;
+    var result = await balanceProviders.fetchProvider(sweepMeta(chain), [address], {
+      tokens: false
+    });
+    var failure = result && result.errors ? result.errors[address] : null;
+    if (failure) throw new Error('Reading the TRX balance failed: ' + failure);
+    var value = result && result.values ? result.values[address] : null;
+    if (!value || typeof value.balance !== 'string') {
+      throw new Error('The provider returned no TRX balance.');
+    }
+    var network = tronSweepNetwork();
+    var tokens = [];
+    var wanted = sweepRun.stablecoinsForChain(chain);
+    for (var index = 0; index < wanted.length; index += 1) {
+      var token = wanted[index];
+      tokens.push({
+        symbol: token.symbol,
+        address: token.address,
+        decimals: token.decimals,
+        amount: await readTronTokenBalance(network, address, token)
+      });
+    }
+    return { native: BigInt(value.balance), tokens: tokens };
+  }
+
+  /* TRON energy for one token transfer: the provider's constant call on the
+   * same transfer, priced with the chain's getEnergyFee. The planner adds the
+   * same 20% buffer the EVM path uses. */
+  async function estimateTronEnergyFee(network, owner, destination, token, amount) {
+    var ownerHex = keyTools.tronHexAddress(owner);
+    var toHex = keyTools.tronHexAddress(destination);
+    var parameter = toHex.slice(2).padStart(64, '0') +
+      BigInt(amount).toString(16).padStart(64, '0');
+    var body = {
+      owner_address: ownerHex,
+      contract_address: keyTools.tronHexAddress(token.address),
+      function_selector: 'transfer(address,uint256)',
+      parameter: parameter,
+      visible: false
+    };
+    var providers = tronProviderList(network);
+    var lastError = null;
+    for (var index = 0; index < providers.length; index += 1) {
+      var provider = providers[index];
+      try {
+        var response = await tronPost(provider, '/wallet/triggerconstantcontract', body);
+        var energy = BigInt(response && response.energy_used ? response.energy_used : 0) +
+          BigInt(response && response.energy_penalty ? response.energy_penalty : 0);
+        if (energy <= 0n) throw new Error('the energy estimate is zero');
+        var params = await tronPost(provider, '/wallet/getchainparameters', {});
+        var price = 0n;
+        var list = params && Array.isArray(params.chainParameter) ? params.chainParameter : [];
+        for (var j = 0; j < list.length; j += 1) {
+          if (list[j] && list[j].key === 'getEnergyFee') price = BigInt(list[j].value);
+        }
+        if (price <= 0n) throw new Error('the chain returned no energy price');
+        return energy * price;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw new Error('Estimating the TRON energy for ' + token.symbol + ' failed: ' +
+      errorText(lastError));
+  }
+
+  async function planTronChain(chain, entry, from, destination) {
+    var network = tronSweepNetwork();
+    if (!network) throw new Error('The TRON mainnet descriptor is missing.');
+    var snapshot = await readTronSnapshot(from);
+    if (sweepSnapshotEmpty(snapshot)) return { chain: chain, family: 'tron', empty: true };
+    var tokenFee = 0n;
+    for (var index = 0; index < snapshot.tokens.length; index += 1) {
+      var token = snapshot.tokens[index];
+      if (BigInt(token.amount) === 0n) continue;
+      var fee = await estimateTronEnergyFee(network, from, destination, token, token.amount);
+      if (fee > tokenFee) tokenFee = fee;
+    }
+    var plan = sweep.planChain({
+      chain: chain.slug,
+      nativeSymbol: chain.symbol,
+      native: snapshot.native.toString(),
+      nativeDecimals: chain.decimals,
+      minNativeSend: '1',
+      tokens: snapshot.tokens.map(function (token) {
+        return {
+          symbol: token.symbol,
+          address: token.address,
+          decimals: token.decimals,
+          amount: token.amount
+        };
+      }),
+      fees: {
+        nativeTransfer: TRON_NATIVE_FEE_SUN.toString(),
+        tokenTransfer: tokenFee.toString()
+      }
+    });
+    return {
+      chain: chain,
+      family: 'tron',
+      empty: false,
+      network: network,
+      snapshot: snapshot,
+      feeLimitSun: tokenFee > 0n ? sweep.bufferedFee(tokenFee) : 0n,
+      plan: plan
+    };
+  }
+
+  function appendSweepLine(parent, text, className) {
+    var line = document.createElement('p');
+    if (className) line.className = className;
+    line.textContent = text;
+    parent.appendChild(line);
+  }
+
+  function renderSweepReview() {
+    var data = state.sweepPlan;
+    if (!data || !sweepReviewList) return;
+    sweepReviewList.textContent = '';
+    data.plans.forEach(function (item) {
+      var block = document.createElement('div');
+      var heading = document.createElement('h4');
+      heading.textContent = item.chain.name + (item.family === 'tron'
+        ? ' · TRON mainnet'
+        : ' · EVM mainnet');
+      block.appendChild(heading);
+      if (item.error) {
+        appendSweepLine(block, 'Not planned: ' + item.error, 'error');
+      } else {
+        var lines = sweep.formatPlan(item.plan, { nativeSymbol: item.chain.symbol });
+        var list = document.createElement('ul');
+        lines.forEach(function (line) {
+          var entry = document.createElement('li');
+          entry.textContent = line;
+          list.appendChild(entry);
+        });
+        block.appendChild(list);
+        if (item.family === 'tron' && item.feeLimitSun > 0n) {
+          appendSweepLine(block, 'TRON fee limit per token transfer: ' +
+            AMOUNT.formatUnits(item.feeLimitSun, 6) + ' TRX.', 'muted');
+        }
+      }
+      sweepReviewList.appendChild(block);
+    });
+    if (data.skipped && data.skipped.length) {
+      appendSweepLine(sweepReviewList,
+        'Skipped (zero balance): ' + data.skipped.join(', ') + '.', 'muted');
+    }
+    var summary = sweepRun.summarizePlans(data.plans);
+    appendSweepLine(sweepReviewList,
+      'Total: ' + summary.transactions + ' transaction' +
+      (summary.transactions === 1 ? '' : 's') + ' on ' + summary.chains + ' network' +
+      (summary.chains === 1 ? '' : 's') + ', including ' + summary.tokens +
+      ' token transfer' + (summary.tokens === 1 ? '' : 's') +
+      '. Every token balance and native remainder above goes to ' + data.destination + '.');
+
+    sweepReviewWarnings.textContent = '';
+    [
+      'A failed step stops that network and the provider answer is shown verbatim; nothing is retried.',
+      'Each step is signed in this tab and relayed as signed bytes; the key never leaves the browser.'
+    ].forEach(function (warning) {
+      var item = document.createElement('li');
+      item.textContent = warning;
+      sweepReviewWarnings.appendChild(item);
+    });
+    sweepReviewWarnings.hidden = false;
+
+    data.executable = summary.executable;
+    sweepReviewBox.hidden = false;
+    setSweepBusy(false);
+    if (sweepStatus) {
+      sweepStatus.textContent = summary.executable
+        ? 'Review ready. Check the amounts and fees, then confirm.'
+        : 'The plan has a refusal or an error; fix it and plan again.';
+    }
+    if (summary.executable && isMainnetArmed() && sweepConfirmButton &&
+        !sweepConfirmButton.disabled) {
+      sweepConfirmButton.focus();
+    }
+  }
+
+  async function planSweep() {
+    setError('wallet-sweep-error', '');
+    setError('wallet-sweep-to-error', '');
+    setError('wallet-sweep-confirm-error', '');
+    if (!state.unlocked) {
+      setError('wallet-sweep-error', 'Unlock the vault first.');
+      return;
+    }
+    if (state.sweepPreparing || state.sweepSending) return;
+    if (!sweep || !sweepRun || !balanceProviders || !balanceCache || !keyTools ||
+        !evmSend || !tronWallet) {
+      setError('wallet-sweep-error', 'The sweep modules did not load. Reload the page.');
+      return;
+    }
+    var entry = selectedSweepEntry();
+    if (!entry) {
+      setError('wallet-sweep-error', 'Select an unlocked vault key first.');
+      return;
+    }
+    var selected = sweepSelectedChains(entry);
+    if (!selected.length) {
+      setError('wallet-sweep-error', 'Select at least one network to sweep.');
+      return;
+    }
+    var families = [];
+    selected.forEach(function (chain) {
+      if (families.indexOf(chain.family) < 0) families.push(chain.family);
+    });
+    var destination;
+    try {
+      destination = sweepRun.validateDestination(sweepToInput.value, families, {
+        evm: evmSend,
+        tron: keyTools
+      });
+    } catch (err) {
+      sweepToInput.setAttribute('aria-invalid', 'true');
+      setError('wallet-sweep-to-error', errorText(err));
+      return;
+    }
+    sweepToInput.setAttribute('aria-invalid', 'false');
+    try {
+      sweepRun.assertSweepArmed(isMainnetArmed());
+    } catch (err) {
+      setError('wallet-sweep-error', errorText(err));
+      return;
+    }
+
+    var generation = state.generation;
+    state.sweepPreparing = true;
+    setSweepBusy(true, 'Reading balances and estimating fees…');
+    clearSweepResult();
+    try {
+      var address = await ensureDerivedAddress(entry);
+      var plans = [];
+      var skipped = [];
+      for (var index = 0; index < selected.length; index += 1) {
+        if (generation !== state.generation || !state.unlocked) return;
+        var chain = selected[index];
+        if (sweepStatus) sweepStatus.textContent = 'Planning ' + chain.name + '…';
+        var item;
+        try {
+          item = chain.family === 'tron'
+            ? await planTronChain(chain, entry, address, destination)
+            : await planEvmChain(chain, entry, address, destination);
+        } catch (err) {
+          item = {
+            chain: chain,
+            family: chain.family,
+            empty: false,
+            error: errorText(err),
+            plan: null
+          };
+        }
+        if (item.empty) skipped.push(chain.name);
+        else plans.push(item);
+      }
+      if (generation !== state.generation || !state.unlocked) return;
+      if (!plans.length) {
+        setError('wallet-sweep-error',
+          'Nothing to sweep: every selected network has a zero balance.');
+        if (sweepStatus) sweepStatus.textContent = '';
+        return;
+      }
+      state.sweepPlan = {
+        entryId: entry.id,
+        destination: destination,
+        address: address,
+        selectedSlugs: selected.map(function (chain) { return chain.slug; }),
+        plans: plans,
+        skipped: skipped,
+        executable: false
+      };
+      renderSweepReview();
+    } catch (err) {
+      if (generation === state.generation && state.unlocked) {
+        setError('wallet-sweep-error', errorText(err));
+        if (sweepStatus) sweepStatus.textContent = '';
+      }
+    } finally {
+      if (generation === state.generation) {
+        state.sweepPreparing = false;
+        setSweepBusy(false);
+      }
+    }
+  }
+
+  /* The relay POST. The only body is the `{ raw }` object the run module
+   * builds; a provider rejection is thrown with its answer unchanged. */
+  function relaySweepBody(chainSlug, body) {
+    return fetchWithTimeout(sweepRun.relayPath(chainSlug), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function (response) {
+      return response.text().then(function (text) {
+        var data = null;
+        if (text) {
+          try { data = JSON.parse(text); } catch (err) { data = null; }
+        }
+        if (!response.ok) {
+          var detail = data && data.error
+            ? (typeof data.error === 'string' ? data.error : JSON.stringify(data.error))
+            : (text || 'HTTP ' + response.status);
+          throw new Error('The relay returned HTTP ' + response.status + ': ' + detail);
+        }
+        if (data === null) {
+          throw new Error('The relay returned a non-JSON answer.');
+        }
+        return data;
+      });
+    });
+  }
+
+  async function pollEvmReceipt(network, providerUrl, hash) {
+    var deadline = Date.now() + SWEEP_EVM_RECEIPT_WAIT_MS;
+    while (Date.now() < deadline) {
+      var response = await rpcFetchJson(providerUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'eth_getTransactionReceipt',
+          params: [hash]
+        })
+      });
+      var stateNow = sweepRun.receiptState('evm', response);
+      if (stateNow.state === 'success') return;
+      if (stateNow.state === 'failed') throw new Error(stateNow.error);
+      await sweepSleep(SWEEP_POLL_MS);
+    }
+    throw new Error('Transaction ' + hash + ' on ' + network.name +
+      ' was not confirmed within ' + Math.round(SWEEP_EVM_RECEIPT_WAIT_MS / 1000) +
+      's; check it in the explorer. Nothing else was sent on this network.');
+  }
+
+  async function pollTronReceipt(network, providerUrl, txID) {
+    var provider = tronWallet.assertTronProvider(network, providerUrl);
+    var deadline = Date.now() + SWEEP_TRON_RECEIPT_WAIT_MS;
+    while (Date.now() < deadline) {
+      var info = await tronPost(provider, '/wallet/gettransactioninfobyid', { value: txID });
+      var stateNow = sweepRun.receiptState('tron', info);
+      if (stateNow.state === 'success') return;
+      if (stateNow.state === 'failed') throw new Error(stateNow.error);
+      await sweepSleep(SWEEP_POLL_MS);
+    }
+    throw new Error('Transaction ' + txID + ' on TRON was not confirmed within ' +
+      Math.round(SWEEP_TRON_RECEIPT_WAIT_MS / 1000) + 's; check it in the explorer. ' +
+      'Nothing else was sent on this network.');
+  }
+
+  async function executeEvmSweepStep(item, step, entry, from, destination, generation) {
+    if (generation !== state.generation || !state.unlocked) {
+      throw new Error('The vault locked; the sweep stopped.');
+    }
+    sweepRun.assertSweepArmed(isMainnetArmed());
+    var amountText = AMOUNT.formatUnits(step.amount, step.decimals);
+    var review = await evmSend.prepareTransaction({
+      form: {
+        to: destination,
+        token: step.kind === 'token' ? step.address : '',
+        value: amountText,
+        data: '',
+        gasLimit: '',
+        maxFee: '',
+        priorityFee: '',
+        feeLimit: ''
+      },
+      from: from,
+      fetchJson: rpcFetchJson,
+      providerUrl: null,
+      expectedChainId: item.network.chainId,
+      mainnetArmed: isMainnetArmed(),
+      unsigned: unsignedTx
+    });
+    var sameKind = step.kind === 'token' ? review.isToken === true : review.isToken !== true;
+    var sameAmount = step.kind === 'token'
+      ? review.tokenAmountWei && review.tokenAmountWei.toString() === step.amount
+      : review.valueWei.toString() === step.amount;
+    var sameToken = step.kind !== 'token' ||
+      (review.tokenContract && review.tokenContract.toLowerCase() === step.address.toLowerCase());
+    if (!sameKind || !sameAmount || !sameToken) {
+      throw new Error('The built transaction does not match the planned step; refusing to sign.');
+    }
+    if (generation !== state.generation || !state.unlocked) {
+      throw new Error('The vault locked; the sweep stopped.');
+    }
+    var relayFetch = sweepRun.createRelayFetch({
+      chain: item.chain.slug,
+      fetchJson: rpcFetchJson,
+      send: function (body) { return relaySweepBody(item.chain.slug, body); }
+    });
+    var result = await evmSend.confirmTransaction({
+      review: review,
+      fetchJson: relayFetch,
+      mainnetArmed: isMainnetArmed(),
+      unsigned: unsignedTx,
+      sign: function (fields) { return signTxWithEntry(entry, fields); }
+    });
+    if (sweepStatus) {
+      sweepStatus.textContent = 'Waiting for the ' + item.chain.name + ' receipt…';
+    }
+    await pollEvmReceipt(item.network, result.providerUrl, result.txHash);
+    return { hash: result.txHash };
+  }
+
+  async function executeTronSweepStep(item, step, entry, from, destination, generation) {
+    if (generation !== state.generation || !state.unlocked) {
+      throw new Error('The vault locked; the sweep stopped.');
+    }
+    sweepRun.assertSweepArmed(isMainnetArmed());
+    var network = item.network;
+    var amountText = AMOUNT.formatUnits(step.amount, step.decimals);
+    var form = step.kind === 'token'
+      ? {
+        to: destination,
+        token: step.address,
+        amount: amountText,
+        feeLimit: AMOUNT.formatUnits(item.feeLimitSun, 6)
+      }
+      : { to: destination, token: '', amount: amountText, feeLimit: '' };
+    var review = await tronWallet.prepareTronTransfer({
+      network: network,
+      form: form,
+      from: from,
+      fetchJson: rpcFetchJson,
+      providerUrl: null,
+      mainnetArmed: isMainnetArmed(),
+      unsigned: unsignedTronTx
+    });
+    var sameKind = (review.kind === 'trc20') === (step.kind === 'token');
+    var sameAmount = review.amountBase.toString() === step.amount;
+    var sameToken = step.kind !== 'token' ||
+      (review.tokenContract && review.tokenContract === step.address);
+    if (!sameKind || !sameAmount || !sameToken) {
+      throw new Error('The built TRON transaction does not match the planned step; ' +
+        'refusing to sign.');
+    }
+    tronWallet.assertReviewedTron(review);
+    tronWallet.assertTronMainnetArmed(network, isMainnetArmed());
+    tronWallet.assertReviewFresh(review);
+    if (generation !== state.generation || !state.unlocked) {
+      throw new Error('The vault locked; the sweep stopped.');
+    }
+    var signed = await signReviewedTronStep({ request: review.request, tx: review.tx }, entry);
+    var raw = sweepRun.tronSignedRaw(signed);
+    if (sweepStatus) {
+      sweepStatus.textContent = 'Relaying the ' + item.chain.name + ' transaction…';
+    }
+    await relaySweepBody('tron', sweepRun.relayBody(raw));
+    if (sweepStatus) {
+      sweepStatus.textContent = 'Waiting for the TRON receipt…';
+    }
+    await pollTronReceipt(network, review.providerUrl, signed.txID);
+    return { hash: signed.txID };
+  }
+
+  function sweepStepLabel(step) {
+    if (step.kind === 'token') return 'Send ' + step.symbol;
+    return 'Send native ' + (step.symbol || 'coin');
+  }
+
+  function sweepStepAmount(step) {
+    return AMOUNT.formatUnits(step.amount, step.decimals) + ' ' + (step.symbol || '');
+  }
+
+  function renderSweepRows(rows) {
+    if (!sweepResultRows) return;
+    sweepResultRows.textContent = '';
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      var chainCell = document.createElement('td');
+      chainCell.textContent = row.chainName;
+      var stepCell = document.createElement('td');
+      stepCell.textContent = sweepStepLabel(row.step);
+      var amountCell = document.createElement('td');
+      amountCell.textContent = sweepStepAmount(row.step);
+      var hashCell = document.createElement('td');
+      if (row.hash) {
+        var code = document.createElement('code');
+        code.className = 'mono';
+        code.textContent = row.hash;
+        hashCell.appendChild(code);
+      } else {
+        hashCell.textContent = '—';
+      }
+      var statusCell = document.createElement('td');
+      var chip = document.createElement('span');
+      chip.className = 'status';
+      chip.textContent = row.status === 'confirmed' ? 'Confirmed' : 'Failed';
+      statusCell.appendChild(chip);
+      if (row.error) {
+        var detail = document.createElement('p');
+        detail.className = 'error';
+        detail.textContent = row.error;
+        statusCell.appendChild(detail);
+      }
+      tr.appendChild(chainCell);
+      tr.appendChild(stepCell);
+      tr.appendChild(amountCell);
+      tr.appendChild(hashCell);
+      tr.appendChild(statusCell);
+      sweepResultRows.appendChild(tr);
+    });
+  }
+
+  async function confirmSweep() {
+    setError('wallet-sweep-confirm-error', '');
+    if (!state.unlocked) {
+      setError('wallet-sweep-confirm-error', 'Unlock the vault first.');
+      return;
+    }
+    if (state.sweepSending || state.sweepPreparing) {
+      setError('wallet-sweep-confirm-error', 'A sweep is already in flight.');
+      return;
+    }
+    var data = state.sweepPlan;
+    if (!data) {
+      setError('wallet-sweep-confirm-error', 'Plan the sweep again.');
+      return;
+    }
+    var entry = entryById(data.entryId);
+    var selected = selectedSweepEntry();
+    if (!entry || !selected || selected.id !== data.entryId) {
+      setError('wallet-sweep-confirm-error', 'The selected key changed; plan the sweep again.');
+      return;
+    }
+    var families = [];
+    data.plans.forEach(function (item) {
+      if (families.indexOf(item.family) < 0) families.push(item.family);
+    });
+    var destination;
+    try {
+      destination = sweepRun.validateDestination(sweepToInput.value, families, {
+        evm: evmSend,
+        tron: keyTools
+      });
+    } catch (err) {
+      setError('wallet-sweep-confirm-error', errorText(err));
+      return;
+    }
+    if (destination !== data.destination) {
+      setError('wallet-sweep-confirm-error', 'The destination changed; plan the sweep again.');
+      return;
+    }
+    var selectedSlugs = sweepSelectedChains(entry).map(function (chain) { return chain.slug; });
+    if (selectedSlugs.join(',') !== data.selectedSlugs.join(',')) {
+      setError('wallet-sweep-confirm-error', 'The network selection changed; plan the sweep again.');
+      return;
+    }
+    try {
+      sweepRun.assertSweepArmed(isMainnetArmed());
+    } catch (err) {
+      setError('wallet-sweep-confirm-error', errorText(err));
+      return;
+    }
+    if (!data.executable) {
+      setError('wallet-sweep-confirm-error',
+        'The plan has a refusal or an error; plan the sweep again.');
+      return;
+    }
+
+    var generation = state.generation;
+    state.sweepSending = true;
+    setSweepBusy(true, 'Signing and sending the sweep…');
+    var rows = [];
+    var confirmed = 0;
+    var failed = 0;
+    clearSweepResult();
+    if (sweepResultBox) sweepResultBox.hidden = false;
+    try {
+      for (var index = 0; index < data.plans.length; index += 1) {
+        if (generation !== state.generation || !state.unlocked) return;
+        var item = data.plans[index];
+        if (item.error || !item.plan || item.plan.refusals.length) {
+          failed += 1;
+          continue;
+        }
+        if (sweepStatus) sweepStatus.textContent = 'Signing ' + item.chain.name + '…';
+        /* The loop is deliberately sequential and callback-driven: the next
+         * step starts only after the previous receipt, and a failed step ends
+         * this chain without a retry. */
+        await sweepRun.runChainSteps(
+          item.chain.slug,
+          item.plan.steps,
+          function (step) {
+            return item.family === 'tron'
+              ? executeTronSweepStep(item, step, entry, data.address, data.destination,
+                generation)
+              : executeEvmSweepStep(item, step, entry, data.address, data.destination,
+                generation);
+          },
+          {
+            onStart: function (step) {
+              if (sweepStatus) {
+                sweepStatus.textContent = 'Signing ' + sweepStepLabel(step) + ' on ' +
+                  item.chain.name + '…';
+              }
+            },
+            onStep: function (result) {
+              rows.push({
+                chainName: item.chain.name,
+                step: result.step,
+                status: result.status,
+                hash: result.hash,
+                error: result.error
+              });
+              if (result.status === 'confirmed') confirmed += 1;
+              else failed += 1;
+              renderSweepRows(rows);
+            }
+          }
+        );
+        if (generation !== state.generation || !state.unlocked) return;
+      }
+      state.sweepResult = { rows: rows, confirmed: confirmed, failed: failed };
+      if (sweepStatus) {
+        sweepStatus.textContent = 'Sweep finished: ' + confirmed + ' confirmed, ' +
+          failed + ' failed.';
+      }
+      if (sweepResultNote) {
+        sweepResultNote.textContent = 'Signed locally in this tab and relayed as signed ' +
+          'bytes. A failed step stopped its network; nothing was retried.';
+      }
+      state.sweepPlan = null;
+      if (sweepReviewBox) sweepReviewBox.hidden = true;
+    } catch (err) {
+      if (generation === state.generation && state.unlocked) {
+        setError('wallet-sweep-confirm-error', errorText(err));
+      }
+    } finally {
+      if (generation === state.generation) {
+        state.sweepSending = false;
+        setSweepBusy(false);
+      }
+    }
+  }
+
   function resetSend() {
     state.preparing = false;
     state.review = null;
@@ -4633,6 +5672,7 @@
     resetBtcSend();
     resetApprovals();
     resetSwap();
+    resetSweep();
     setSendBusy(false);
   }
 
@@ -4768,6 +5808,7 @@
       invalidateSendReview();
       invalidateApprovalsReview();
       invalidateSwapReview('The session arm changed; review the swap again.');
+      invalidateSweepPlan('The session arm changed; plan the sweep again.');
     });
   }
 
@@ -4925,6 +5966,43 @@
         return;
       }
       await confirmSwap(review, entry);
+    });
+  }
+
+  /* ---------------------------------------------------------- sweep events */
+
+  if (sweepForm) {
+    sweepForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      await planSweep();
+    });
+  }
+  if (sweepEntrySelect) {
+    sweepEntrySelect.addEventListener('change', function () {
+      /* renderSweep rebuilds the network checkboxes for the new key's family
+       * and drops the old plan and result. */
+      renderSweep();
+    });
+  }
+  if (sweepToInput) {
+    sweepToInput.addEventListener('input', function () {
+      setError('wallet-sweep-to-error', '');
+      sweepToInput.setAttribute('aria-invalid', 'false');
+      invalidateSweepPlan('The destination changed; plan the sweep again.');
+      clearSweepResult();
+    });
+  }
+  if (sweepCancelButton) {
+    sweepCancelButton.addEventListener('click', function () {
+      invalidateSweepPlan('');
+      if (sweepStatus) sweepStatus.textContent = '';
+      clearSweepResult();
+      sweepToInput.focus();
+    });
+  }
+  if (sweepConfirmButton) {
+    sweepConfirmButton.addEventListener('click', function () {
+      confirmSweep();
     });
   }
 

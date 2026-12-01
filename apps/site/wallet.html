@@ -44,7 +44,7 @@
   <p class="notice" role="note">Losing the passphrase loses the keys: there is no recovery and the server cannot help. Export an encrypted backup and keep it somewhere safe.</p>
   <details class="muted key-help">
     <summary>What this page can send and sign</summary>
-    <p>The vault lives in this browser's IndexedDB. EVM keys can send native coin and ERC-20 tokens on Ethereum Sepolia and, after you arm mainnet for the session, on Ethereum, BNB Chain, Arbitrum, Optimism, Base, Polygon, Avalanche and zkSync. Bitcoin keys can send on Bitcoin testnet. TRON keys can send TRX and TRC-20 tokens on TRON mainnet (after you arm it for the session) and on the TRON Nile testnet, and can swap on TRON mainnet through the SunSwap V2 router (SunSwap has no Nile deployment); a TRON send reads the latest block from TronGrid or publicnode and broadcasts once to the same provider. The page builds and reviews the transaction, signs it locally in WASM and broadcasts the signed raw transaction directly to a public provider. This phase covers native-coin transfers, the ERC-20 transfer(address,uint256) method, and ERC-20 approvals read, grant (approve(spender, amount)) and revoke (approve(spender, 0)); granting is dangerous because it lets the spender move your tokens, so use the smallest allowance that works and revoke it when done. Other token methods and Bitcoin mainnet are not part of it. Per-transaction fee caps: 0.05 ETH on Ethereum mainnet and 0.01 native on every other mainnet chain.</p>
+    <p>The vault lives in this browser's IndexedDB. EVM keys can send native coin and ERC-20 tokens on Ethereum Sepolia and, after you arm mainnet for the session, on Ethereum, BNB Chain, Arbitrum, Optimism, Base, Polygon, Avalanche and zkSync. Bitcoin keys can send on Bitcoin testnet. TRON keys can send TRX and TRC-20 tokens on TRON mainnet (after you arm it for the session) and on the TRON Nile testnet, and can swap on TRON mainnet through the SunSwap V2 router (SunSwap has no Nile deployment); a TRON send reads the latest block from TronGrid or publicnode and broadcasts once to the same provider. The page builds and reviews the transaction, signs it locally in WASM and broadcasts the signed raw transaction directly to a public provider. This phase covers native-coin transfers, the ERC-20 transfer(address,uint256) method, and ERC-20 approvals read, grant (approve(spender, amount)) and revoke (approve(spender, 0)); granting is dangerous because it lets the spender move your tokens, so use the smallest allowance that works and revoke it when done. Other token methods and Bitcoin mainnet are not part of it. Per-transaction fee caps: 0.05 ETH on Ethereum mainnet and 0.01 native on every other mainnet chain. A Sweep card moves the native coin and USDT/USDC from one unlocked key to one destination across the selected EVM mainnets or TRON mainnet: the whole set is planned and reviewed first, each step is signed locally, and only signed bytes are posted to the coordinator relay.</p>
   </details>
 
   <p id="wallet-unavailable" class="error" role="alert" hidden></p>
@@ -510,6 +510,58 @@
     </div>
   </section>
 
+  <section class="card" id="wallet-sweep-card" hidden>
+    <h2>Sweep to one address</h2>
+    <p class="muted">Move the native coin and the USDT/USDC stablecoins from one unlocked vault key to one destination, one transaction per asset, tokens first. The key stays in this tab; the server only relays the already-signed bytes.</p>
+    <form id="wallet-sweep-form" class="key-form" autocomplete="off">
+      <label>From (unlocked vault entry)
+        <select id="wallet-sweep-entry"></select>
+      </label>
+      <p class="muted" id="wallet-sweep-from" role="status">Select a key to see its sweep address.</p>
+      <label>To (destination address for the selected networks)
+        <input id="wallet-sweep-to" class="mono" type="text" spellcheck="false" autocomplete="off" placeholder="0x… or T…" aria-describedby="wallet-sweep-to-error" aria-invalid="false">
+      </label>
+      <p class="error wallet-field-error" id="wallet-sweep-to-error" role="alert" hidden></p>
+      <fieldset class="wallet-sweep-chains">
+        <legend>Networks (only those this key has an address on)</legend>
+        <div class="wallet-row-actions" id="wallet-sweep-chains"></div>
+      </fieldset>
+      <p class="muted" id="wallet-sweep-chains-note">Mainnet only. Tick the session arm checkbox before planning. Every selected network is planned before anything is signed; a plan that cannot pay its own fees is refused, not shrunk.</p>
+      <div class="key-buttons">
+        <button type="submit" class="primary" id="wallet-sweep-plan">Plan sweep</button>
+      </div>
+    </form>
+    <details class="muted key-help">
+      <summary>How the sweep is planned, signed and broadcast</summary>
+      <p>The page reads the native balance and every USDT/USDC balance from the chain data, estimates each transfer (EVM <code class="mono">eth_estimateGas</code> with the same 20% buffer as the send form, TRON energy through the provider's constant call and fee limit), and plans the fee pool before the native remainder. Token transfers run first, the native transfer last; each step waits for its receipt before the next one starts. A failed step stops that network and the provider's answer is shown verbatim; nothing is retried. Each signed transaction is posted as signed bytes to <code class="mono">/api/v1/relay/&lt;chain&gt;</code>; the key never leaves this tab.</p>
+    </details>
+    <p class="muted status-line" id="wallet-sweep-status" role="status"></p>
+    <p id="wallet-sweep-error" class="error" role="alert" hidden></p>
+
+    <div id="wallet-sweep-review" hidden>
+      <h3>Review the whole sweep</h3>
+      <div id="wallet-sweep-review-list"></div>
+      <ul class="wallet-warnings" id="wallet-sweep-review-warnings" hidden></ul>
+      <div class="key-buttons">
+        <button type="button" class="primary" id="wallet-sweep-confirm">Sign and send the sweep</button>
+        <button type="button" id="wallet-sweep-cancel">Back to edit</button>
+      </div>
+      <p class="muted">Confirm signs each reviewed step in the local WASM core, in the order shown, and waits for every receipt. No key leaves this tab.</p>
+      <p class="error" id="wallet-sweep-confirm-error" role="alert" hidden></p>
+    </div>
+
+    <div id="wallet-sweep-result" hidden>
+      <h3>Sweep result</h3>
+      <p class="muted" id="wallet-sweep-result-note"></p>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead><tr><th>Network</th><th>Step</th><th>Amount</th><th>Transaction</th><th>Status</th></tr></thead>
+          <tbody id="wallet-sweep-result-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section class="card" id="wallet-approvals" hidden>
     <h2>ERC-20 approvals</h2>
     <p class="muted">Granting lets another address move your tokens — smallest allowance, revoke when done.</p>
@@ -671,7 +723,7 @@
     <details class="muted key-help">
       <summary>What is stored and what is sent</summary>
       <p>IndexedDB database <code class="mono">rotor-wallet</code>, store <code class="mono">vault</code>: one versioned record with a random 16-byte salt, PBKDF2-SHA256 with 600,000 iterations, AES-GCM-256 and a fresh 12-byte IV on every save. The record holds only ciphertext; the passphrase and the keys are never written to localStorage, the URL, logs or the network.</p>
-      <p>This page can sign and broadcast EVM transfers on Sepolia and, after you arm mainnet for the session, native-token transfers on eight EVM mainnets, plus Bitcoin testnet transactions and TRX/TRC-20 transfers on TRON mainnet and Nile, and SunSwap V2 swaps on TRON mainnet. The signatures and the raw transactions are created in this tab; only signed raw transactions are sent to public providers. Watch-only still means address display and opt-in balances without signing.</p>
+      <p>This page can sign and broadcast EVM transfers on Sepolia and, after you arm mainnet for the session, native-token transfers on eight EVM mainnets, plus Bitcoin testnet transactions and TRX/TRC-20 transfers on TRON mainnet and Nile, SunSwap V2 swaps on TRON mainnet, and a one-destination sweep of the native coin and USDT/USDC across the selected EVM mainnets or TRON mainnet. The signatures and the raw transactions are created in this tab; only signed raw transactions are sent to public providers. Watch-only still means address display and opt-in balances without signing.</p>
     </details>
   </section>
 
@@ -688,6 +740,8 @@
 <script src="/wallet-evm.js"></script>
 <script src="/wallet-tron.js"></script>
 <script src="/wallet-swap.js"></script>
+<script src="/wallet-sweep.js"></script>
+<script src="/wallet-sweep-run.js"></script>
 <script src="/wallet-btc.js"></script>
 <script src="/wallet-history.js"></script>
 <script src="/milk-sad-scan.js"></script>
