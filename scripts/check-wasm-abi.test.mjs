@@ -17,7 +17,9 @@ function realInputs() {
 
 test("the committed snapshot matches the committed artifact", () => {
   const { artifact, snapshot } = realInputs();
-  assert.equal(artifact.functions.length, 24);
+  // The snapshot is the count's source of truth; a literal here would drift
+  // every time the ABI legitimately grows.
+  assert.equal(artifact.functions.length, snapshot.exports.length);
   assert.equal(artifact.hasMemory, true);
   assert.deepEqual(diffAbi(artifact, snapshot), []);
 });

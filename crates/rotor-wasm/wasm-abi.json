@@ -39,6 +39,12 @@
       "result": "i32 status: 0 ok; result buffer = UTF-8 derivation-report JSON"
     },
     {
+      "name": "solana_ata",
+      "params": 4,
+      "results": 1,
+      "result": "u64 packed (pointer << 32) | length of a JSON {address} or {error} blob; owner and mint arrive as base58 UTF-8"
+    },
+    {
       "name": "derive_report_network",
       "params": 4,
       "results": 1,
