@@ -7257,6 +7257,31 @@ mod tests {
             capacity_rejection_status("/api/v1/workers/public", false),
             503
         );
+        // Every public family keeps 503 for an anonymous caller: the auth
+        // branch must never win over the public branch in the OR chain.
+        for public in [
+            "/api/v1/orders",
+            "/api/v1/orders/abc",
+            "/api/v1/admin/orders/abc",
+            "/api/v1/admin/payments/reconcile",
+            "/api/v1/wallets",
+            "/api/v1/wallets/ethereum",
+            "/api/v1/relay/ethereum",
+            "/api/v1/chain/tron/address",
+            "/api/v1/chain/tron/addresses",
+            "/api/v1/chain/tron/transactions",
+            analytics::COLLECT_PATH,
+        ] {
+            assert_eq!(
+                capacity_rejection_status(public, false),
+                503,
+                "{public} is public and must not answer 401 under capacity"
+            );
+            assert_eq!(capacity_rejection_status(public, true), 503, "{public}");
+        }
+        // A protected API path still distinguishes anonymous from authorized.
+        assert_eq!(capacity_rejection_status("/api/v1/status", false), 401);
+        assert_eq!(capacity_rejection_status("/api/v1/status", true), 503);
         assert_eq!(capacity_rejection_status("/", false), 503);
     }
 
@@ -7288,6 +7313,30 @@ mod tests {
         drop(held);
         handle.shutdown();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn relay_providers_follow_the_ssot_registry() {
+        let ethereum = relay_providers("ethereum");
+        assert!(
+            !ethereum.is_empty(),
+            "ethereum must keep its SSOT providers"
+        );
+        let ssot = rotor_core::generated::chains::PROVIDERS
+            .iter()
+            .find(|(id, _)| *id == "ethereum")
+            .map(|(_, providers)| *providers)
+            .expect("ethereum in the generated provider table");
+        assert_eq!(ethereum, ssot, "relay must not replace the SSOT list");
+        assert_eq!(ethereum[0].0, "publicnode");
+
+        // A known non-EVM/TRON chain still has providers (Solana); the family
+        // gate, not an empty list, is what refuses it.
+        assert!(!relay_providers("solana").is_empty());
+        assert_eq!(relay_chain_family("solana"), Err("unsupported chain"));
+        // An unknown slug has neither.
+        assert!(relay_providers("no-such-chain").is_empty());
+        assert_eq!(relay_chain_family("no-such-chain"), Err("unknown chain"));
     }
 
     #[test]

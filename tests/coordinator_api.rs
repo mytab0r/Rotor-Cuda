@@ -3945,6 +3945,7 @@ struct MockRelay {
     base: String,
     records: Arc<Mutex<Vec<(String, String)>>>,
     reject: Arc<AtomicUsize>,
+    response_size: Arc<AtomicUsize>,
 }
 
 impl MockRelay {
@@ -3953,8 +3954,10 @@ impl MockRelay {
         let addr = listener.local_addr().expect("mock relay address");
         let records = Arc::new(Mutex::new(Vec::new()));
         let reject = Arc::new(AtomicUsize::new(0));
+        let response_size = Arc::new(AtomicUsize::new(0));
         let records_thread = Arc::clone(&records);
         let reject_thread = Arc::clone(&reject);
+        let response_size_thread = Arc::clone(&response_size);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -4002,16 +4005,26 @@ impl MockRelay {
                     .to_string();
                 records_thread.lock().unwrap().push((path.clone(), body));
                 let rejecting = reject_thread.load(Ordering::SeqCst) != 0;
-                let payload = if path.starts_with("/wallet/broadcasthex") {
+                let payload: String = if path.starts_with("/wallet/broadcasthex") {
                     if rejecting {
-                        r#"{"result":false,"code":"CONTRACT_VALIDATE_ERROR","message":"Validate signature error"}"#
+                        r#"{"result":false,"code":"CONTRACT_VALIDATE_ERROR","message":"Validate signature error"}"#.to_string()
                     } else {
-                        r#"{"result":true,"txid":"ab12"}"#
+                        r#"{"result":true,"txid":"ab12"}"#.to_string()
                     }
                 } else if rejecting {
                     r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#
+                        .to_string()
                 } else {
-                    r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+                    let size = response_size_thread.load(Ordering::SeqCst);
+                    if size == 0 {
+                        r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#.to_string()
+                    } else {
+                        // A valid JSON-RPC result padded to the requested size.
+                        format!(
+                            r#"{{"jsonrpc":"2.0","id":1,"result":"0x{}"}}"#,
+                            "a".repeat(size)
+                        )
+                    }
                 };
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -4025,11 +4038,17 @@ impl MockRelay {
             base: format!("http://{addr}"),
             records,
             reject,
+            response_size,
         }
     }
 
     fn reject(&self) {
         self.reject.store(1, Ordering::SeqCst);
+    }
+
+    /// Pad a successful EVM JSON-RPC result to roughly this many bytes.
+    fn set_response_size(&self, size: usize) {
+        self.response_size.store(size, Ordering::SeqCst);
     }
 
     fn requests(&self) -> Vec<(String, String)> {
@@ -4085,6 +4104,85 @@ fn relay_rejects_a_body_over_200_kb() {
     let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
     assert_eq!(status, 413, "{response}");
     assert!(response.contains("200 KB"), "{response}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_accepts_a_body_near_the_limit_and_rejects_an_oversize_one() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-body-boundary");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // ~150 KB: under the 200 KB cap, so it reaches the provider.
+    let below = json!({ "raw": format!("0x{}", "ab".repeat(75_000)) }).to_string();
+    assert!(below.len() < 200 * 1024, "fixture is {}", below.len());
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&below));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(mock.requests().len(), 1, "the body must reach the provider");
+
+    // ~220 KB: over the cap, so it is rejected before any provider call.
+    let above = json!({ "raw": format!("0x{}", "ab".repeat(110_000)) }).to_string();
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&above));
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an oversize body must not reach the provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_buffers_a_provider_answer_up_to_one_megabyte() {
+    let mock = MockRelay::start();
+    mock.set_response_size(4096);
+    let state = TempState::new("relay-provider-body");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // > 2 KB and < 1 MB: the answer is returned verbatim.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.len() > 4096,
+        "provider body was truncated: {}",
+        body.len()
+    );
+
+    // > 1 MB is over the buffer cap and must not be accepted.
+    mock.set_response_size(1_100_000);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "an oversize provider answer must fail: {body}");
+    assert!(!body.contains("aaaa"), "the oversize answer leaked: {body}");
 
     handle.shutdown();
 }
