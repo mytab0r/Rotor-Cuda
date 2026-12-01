@@ -1507,7 +1507,11 @@ fn public_pages_and_assets_are_served() {
         ),
         (
             "/private-keys/bitcoin",
-            &["id=\"keys-container\"", "/key-tools.js", "/balance-providers.js"],
+            &[
+                "id=\"keys-container\"",
+                "/key-tools.js",
+                "/balance-providers.js",
+            ],
         ),
         (
             "/bitcoin-puzzle",
