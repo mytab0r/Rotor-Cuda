@@ -10148,4 +10148,37 @@ mod tests {
             "<html>upstream failure</html>"
         )));
     }
+
+    /// `tronscan_get` must issue a GET and parse the answer: a POST (or a
+    /// silent default) would leave every TRON lookup empty.
+    #[test]
+    fn tronscan_get_issues_a_get_and_parses_the_reply() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tronscan");
+        let addr = listener.local_addr().expect("mock tronscan address");
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 1024];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let (status, payload) = if head.starts_with("GET ") {
+                    ("200 OK", r#"{"balance":1393900000}"#)
+                } else {
+                    ("405 Method Not Allowed", r#"{"error":"method"}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::new(1, 1));
+        let value = tronscan_get(&agent, &[], &format!("http://{addr}/v1/accounts"), &limiter)
+            .expect("tronscan reply");
+        assert_eq!(value["balance"], 1_393_900_000i64);
+    }
 }

@@ -92,6 +92,10 @@ fn raw_with_headers(
         payload.len()
     ));
     stream.write_all(request.as_bytes()).expect("write request");
+    read_response(&mut stream)
+}
+
+fn read_response(stream: &mut TcpStream) -> (u16, String, String) {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).expect("read response");
     let split = response
@@ -111,6 +115,22 @@ fn raw_with_headers(
         .and_then(|code| code.parse::<u16>().ok())
         .expect("status code");
     (status, head, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// A POST with no `Content-Length`: the body arrives in one chunk, so the
+/// relay's declared-length pre-check cannot run and the reader's own cap is
+/// the only guard.
+fn chunked_request(addr: SocketAddr, path: &str, body: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect to coordinator");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).expect("write request");
+    read_response(&mut stream)
 }
 
 /// Decode a chunked body. tiny_http frames any response at or above 32 KiB, so
@@ -4170,6 +4190,47 @@ fn relay_accepts_a_body_near_the_limit_and_rejects_an_oversize_one() {
 }
 
 #[test]
+fn relay_accepts_a_body_of_exactly_the_cap_and_rejects_a_chunked_oversize() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-body-exact");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // A declared length of exactly 200 KB is inside the cap and must be read
+    // whole: the reader takes one byte past the limit to prove that.
+    let prefix = r#"{"raw":"0x"#;
+    let overhead = prefix.len() + 2;
+    let exact = format!(r#"{prefix}{}"}}"#, "ab".repeat((200 * 1024 - overhead) / 2));
+    assert_eq!(exact.len(), 200 * 1024, "fixture is {}", exact.len());
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&exact));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "a body of exactly the cap must reach the provider"
+    );
+
+    // No declared length, so only the reader's cap can stop an oversize body.
+    let oversize = format!(r#"{prefix}{}"}}"#, "ab".repeat(200 * 1024 / 2));
+    let (status, _, body) = chunked_request(addr, "/api/v1/relay/ethereum", &oversize);
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an oversize chunked body must not reach the provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
 fn relay_buffers_a_provider_answer_up_to_one_megabyte() {
     let mock = MockRelay::start();
     mock.set_response_size(4096);
@@ -4199,7 +4260,26 @@ fn relay_buffers_a_provider_answer_up_to_one_megabyte() {
         body.len()
     );
 
-    // > 1 MB is over the buffer cap and must not be accepted.
+    // Exactly 1 MiB is inside the cap: the reader takes one byte past it.
+    mock.set_response_size(1024 * 1024 - 38);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "a 1 MiB answer must be accepted: {body}");
+    assert_eq!(
+        body.len(),
+        1024 * 1024,
+        "the answer at the cap was truncated: {}",
+        body.len()
+    );
+
+    // > 1 MB is over the buffer cap and must not be read: the reply never
+    // becomes a provider answer, so the caller sees a transport failure rather
+    // than a truncated "rejection".
     mock.set_response_size(1_100_000);
     let (status, _, body) = raw(
         addr,
@@ -4209,6 +4289,10 @@ fn relay_buffers_a_provider_answer_up_to_one_megabyte() {
         Some(r#"{"raw":"0xdeadbeef"}"#),
     );
     assert_eq!(status, 502, "an oversize provider answer must fail: {body}");
+    assert!(
+        body.contains("provider unreachable"),
+        "the oversize answer was read instead of refused: {body}"
+    );
     assert!(!body.contains("aaaa"), "the oversize answer leaked: {body}");
 
     handle.shutdown();
