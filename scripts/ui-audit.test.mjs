@@ -119,3 +119,28 @@ test("a stale CDP node id is re-queried instead of failing the run", () => {
   assert.match(source, /Could not find node with given id/);
   assert.match(source, /const \{ nodeIds: freshIds \} = await cdp\.send\("DOM\.querySelectorAll"/);
 });
+
+/* ROT-593: /cabinet/wallet onboarding is two tabs, key first, with the forms
+ * inside the panels and no dead-end hint. The universal revert tier reverts
+ * scripts/ui-audit.mjs and data/detectors.json together, so these source pins
+ * live in the test path and go red when that hunk is undone. */
+test("the wallet audit drives the onboarding key and seed tabpanels", () => {
+  assert.match(source, /wallet-onboard-key-panel/);
+  assert.match(source, /document\.getElementById\('wallet-onboard-seed-panel'\)/);
+  assert.match(source, /document\.getElementById\('wallet-onboard-key-panel'\)/);
+});
+
+test("the wallet audit pins the key-first tab order", () => {
+  assert.match(source, /const tabs = Array\.from\(tablist\.querySelectorAll\('\[role="tab"\]'\)\)/);
+  assert.match(source, /evidence\.tabIds\.join\(','\) !== 'wallet-onboard-key,wallet-onboard-seed'/);
+});
+
+test("the onboarding detector id exists in the audit and the registry", () => {
+  const detectors = readFileSync(new URL("../data/detectors.json", import.meta.url), "utf8");
+  assert.match(detectors, /"id": "wallet-onboarding-key-entry"/);
+  assert.match(source, /id: "wallet-onboarding-key-entry"/);
+});
+
+test("the wallet audit no longer looks for the removed onboarding hint", () => {
+  assert.doesNotMatch(source, /wallet-onboard-hint/);
+});
