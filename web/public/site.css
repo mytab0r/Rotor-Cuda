@@ -2401,6 +2401,9 @@ details.key-help > summary:focus-visible { outline: 2px solid var(--signal); out
 .key-chain-icon { flex: none; width: 16px; height: 16px; }
 .key-chain-ticker,
 .key-chain-literal { white-space: nowrap; }
+/* The chain column names the network (with the stablecoins it checks) instead
+ * of repeating the native ticker. */
+.key-chain-name { letter-spacing: 0; white-space: nowrap; }
 .key-cell-type { color: var(--text-2); font-size: 12px; }
 .key-format-text { display: block; overflow-wrap: anywhere; min-width: 88px; }
 .key-cell-addr code.key-addr {
