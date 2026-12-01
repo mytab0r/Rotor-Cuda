@@ -138,19 +138,19 @@ test("a token read is bound to the contract address, not the symbol", () => {
 
 /* ------------------------------------------------------ TRON fee pool */
 
-test("a TRON token fee includes the 345 SUN bandwidth burn", () => {
-  assert.equal(run.TRON_BANDWIDTH_FEE_SUN, 345n);
-  assert.equal(run.tronTokenFeeSun(50000n), 50345n);
-  assert.equal(run.tronTokenFeeSun(0n), 345n);
+test("a TRON token fee includes the 345,000 SUN bandwidth burn", () => {
+  assert.equal(run.TRON_BANDWIDTH_FEE_SUN, 345000n);
+  assert.equal(run.tronTokenFeeSun(50000n), 395000n);
+  assert.equal(run.tronTokenFeeSun(0n), 345000n);
   assert.throws(() => run.tronTokenFeeSun(-1n), /negative/);
 });
 
 test("the TRON native remainder reserves the token fee including bandwidth", () => {
-  const tokenFee = run.tronTokenFeeSun(50000n); // 50345 SUN
+  const tokenFee = run.tronTokenFeeSun(50000n); // 395,000 SUN
   const plan = planner.planChain({
     chain: "tron",
     nativeSymbol: "TRX",
-    native: "100000",
+    native: "1000000",
     nativeDecimals: 6,
     minNativeSend: "1",
     tokens: [{
@@ -161,15 +161,15 @@ test("the TRON native remainder reserves the token fee including bandwidth", () 
     }],
     fees: { nativeTransfer: "1000", tokenTransfer: tokenFee.toString() },
   });
-  // 50345 x 1.2 = 60414; 100000 - 60414 - 1000 = 38586.
+  // 395000 x 1.2 = 474000; 1,000,000 - 474,000 - 1,000 = 525,000.
   assert.deepEqual(plan.refusals, []);
-  assert.equal(plan.tokenFees, "60414");
-  assert.equal(plan.nativeRemainder, "38586");
+  assert.equal(plan.tokenFees, "474000");
+  assert.equal(plan.nativeRemainder, "525000");
 
   const refused = planner.planChain({
     chain: "tron",
     nativeSymbol: "TRX",
-    native: "50000",
+    native: "400000",
     nativeDecimals: 6,
     minNativeSend: "1",
     tokens: [{

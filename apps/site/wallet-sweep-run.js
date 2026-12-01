@@ -152,10 +152,11 @@
   }
 
   /* A TRC-20 transfer without staked bandwidth burns bandwidth as well as
-   * energy. TRON prices bandwidth at 1 SUN per byte and a transfer is about
-   * 345 bytes; triggerconstantcontract returns only the energy fields, so the
-   * bandwidth part is the documented conservative constant. */
-  var TRON_BANDWIDTH_FEE_SUN = 345n;
+   * energy. TRON charges 1,000 SUN per byte and a transfer is about 345 bytes,
+   * so one transaction burns about 345,000 SUN (0.345 TRX). The provider's
+   * triggerconstantcontract answer carries only energy fields, so this is the
+   * documented conservative constant. */
+  var TRON_BANDWIDTH_FEE_SUN = 345000n;
 
   function tronTokenFeeSun(energyFeeSun) {
     var energy = BigInt(energyFeeSun === undefined ? 0 : energyFeeSun);

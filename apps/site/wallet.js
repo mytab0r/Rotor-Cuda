@@ -5031,10 +5031,10 @@
   }
 
   /* TRON fee for one token transfer: the provider's constant call on the same
-   * transfer, priced with the chain's getEnergyFee, plus the 345 SUN bandwidth
-   * burn a TRC-20 transfer pays without staked bandwidth (the run module owns
-   * the constant and its source note). The planner adds the same 20% buffer
-   * the EVM path uses. */
+   * transfer, priced with the chain's getEnergyFee, plus the 0.345 TRX
+   * (345,000 SUN) bandwidth burn a TRC-20 transfer pays without staked
+   * bandwidth (the run module owns the constant and its source note). The
+   * planner adds the same 20% buffer the EVM path uses. */
   async function estimateTronEnergyFee(network, owner, destination, token, amount) {
     var ownerHex = keyTools.tronHexAddress(owner);
     var toHex = keyTools.tronHexAddress(destination);
