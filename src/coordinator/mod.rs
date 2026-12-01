@@ -4514,7 +4514,7 @@ fn render_browse_page(base: &str, chain: &ChainHub, requested: &str, address_typ
            <div id=\"keys-container\">{rows}</div>\
          </section>\
          <p class=\"browse-range-link\"><a href=\"/keys/{}/{curated_start}-{curated_end}\">Open the curated 1–64 key range</a></p>\n         <p class=\"browse-footnote\">These are deterministic example keys, not a wallet. Nothing is signed or swept. Balance checks send the derived public addresses to a public chain data provider; the private key never leaves this page. Only search keys and funds you are authorized to use.</p>\
-         </main>\n         <script src=\"/balance-cache.js\"></script>\n         <script src=\"/balance-providers.js\"></script>\n         <script src=\"/browse.js\"></script>",
+         </main>\n         <script src=\"/key-tools.js\"></script>\n         <script src=\"/balance-cache.js\"></script>\n         <script src=\"/balance-providers.js\"></script>\n         <script src=\"/browse.js\"></script>",
         site_header(),
         "",
         chain.color,
