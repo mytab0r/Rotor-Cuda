@@ -4121,7 +4121,7 @@ fn relay_forwards_evm_bytes_to_eth_send_raw_transaction() {
         "127.0.0.1:0",
         state.path(),
         TOKEN.to_string(),
-        Some(mock.base.clone()),
+        vec![mock.base.clone()],
         None,
     )
     .expect("spawn");
@@ -4168,7 +4168,7 @@ fn relay_forwards_tron_bytes_to_broadcasthex() {
         "127.0.0.1:0",
         state.path(),
         TOKEN.to_string(),
-        None,
+        Vec::new(),
         Some(mock.base.clone()),
     )
     .expect("spawn");
@@ -4202,7 +4202,7 @@ fn relay_surfaces_provider_rejections_without_the_raw_bytes() {
         "127.0.0.1:0",
         state.path(),
         TOKEN.to_string(),
-        Some(mock.base.clone()),
+        vec![mock.base.clone()],
         Some(mock.base.clone()),
     )
     .expect("spawn");
@@ -4232,6 +4232,97 @@ fn relay_surfaces_provider_rejections_without_the_raw_bytes() {
     assert_eq!(status, 502, "a TRON rejection must not be a 200: {body}");
     assert!(body.contains("CONTRACT_VALIDATE_ERROR"), "{body}");
     assert!(!body.contains("0a0b"), "raw leaked into the error: {body}");
+
+    // A provider verdict is final: neither family retries or re-broadcasts.
+    let requests = mock.requests();
+    assert_eq!(
+        requests.iter().filter(|(path, _)| path == "/").count(),
+        1,
+        "the EVM error must stop after the first provider: {requests:?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(path, _)| path == "/wallet/broadcasthex")
+            .count(),
+        1,
+        "a TRON error must not be retried: {requests:?}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_does_not_rebroadcast_after_a_json_rpc_error() {
+    let first = MockRelay::start();
+    first.reject();
+    let second = MockRelay::start();
+    let state = TempState::new("relay-no-rebroadcast");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![first.base.clone(), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("nonce too low"), "{body}");
+
+    assert_eq!(
+        first.requests().len(),
+        1,
+        "the first provider must see exactly one attempt"
+    );
+    assert!(
+        second.requests().is_empty(),
+        "a JSON-RPC error must not be re-broadcast to the next provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_falls_back_after_a_transport_error() {
+    // Bind and drop a listener so the port is closed: connect is refused.
+    let dead = TcpListener::bind("127.0.0.1:0").expect("bind dead provider");
+    let dead_addr = dead.local_addr().expect("dead provider address");
+    drop(dead);
+    let second = MockRelay::start();
+    let state = TempState::new("relay-transport-fallback");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![format!("http://{dead_addr}"), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+    assert_eq!(
+        second.requests().len(),
+        1,
+        "a transport failure must be retried on the next provider"
+    );
 
     handle.shutdown();
 }
