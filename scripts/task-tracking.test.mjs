@@ -915,6 +915,13 @@ test("every epic in data/milestones.json belongs to exactly one milestone", () =
     "Wallet: signing, history and portfolio",
     "a swap proposal is wallet work, not an Astro cutover",
   );
+  for (const epic of ["wallet-sweep", "stablecoin-balances", "solana-token-accounts"]) {
+    assert.equal(
+      milestoneFor({ changeId: epic, milestones })?.title,
+      "Wallet: signing, history and portfolio",
+      `${epic} spans areas; an explicit epic mapping keeps its issues in one milestone`,
+    );
+  }
   assert.equal(
     milestoneFor({ changeId: "product-split", milestones }).title,
     "Product split: site, desktop and wallet",
