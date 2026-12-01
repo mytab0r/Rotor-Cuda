@@ -2451,80 +2451,23 @@
     throw lastError || new Error('unexpected response');
   }
 
-  /* `getTokenAccountsByOwner` is per owner and mint, so the stablecoin reads
-   * for one address go in one JSON-RPC batch. A body whose account list is
-   * malformed marks that token unavailable, never zero. */
+  /* The shared provider owns the Solana token path: the ATA of (owner, mint)
+   * is derived by the WASM core and read with one unindexed
+   * `getMultipleAccounts` request, never the indexed
+   * `getTokenAccountsByOwner` the public RPCs refuse. */
   async function fetchSolanaTokens(address, tokens, signal) {
-    var body = tokens.map(function (token, index) {
-      return {
-        jsonrpc: '2.0',
-        id: index + 1,
-        method: 'getTokenAccountsByOwner',
-        params: [address, { mint: token.address }, { encoding: 'jsonParsed', commitment: 'confirmed' }]
-      };
-    });
-    var lastError = null;
-    for (var urlIndex = 0; urlIndex < SOLANA_RPC_URLS.length; urlIndex += 1) {
-      try {
-        var response = await fetchWithTimeout(SOLANA_RPC_URLS[urlIndex], {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        }, signal);
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        var data = await response.json();
-        var items = Array.isArray(data) ? data : [data];
-        var byId = {};
-        items.forEach(function (item) {
-          if (item && item.id !== undefined) byId[item.id] = item;
-        });
-        return tokens.map(function (token, index) {
-          var entry = { symbol: token.symbol, decimals: token.decimals };
-          var item = byId[index + 1];
-          var amounts = item && !item.error ? cacheApi.parseSolanaTokenAccounts(item) : null;
-          if (!amounts) {
-            entry.error = item && item.error && item.error.message
-              ? item.error.message
-              : 'unexpected response';
-            return entry;
-          }
-          var total = 0n;
-          for (var partIndex = 0; partIndex < amounts.length; partIndex += 1) {
-            var part = amounts[partIndex];
-            if (!part) {
-              entry.error = 'unexpected response';
-              return entry;
-            }
-            var added = false;
-            if (part.uiAmountString !== null) {
-              try {
-                total += AMOUNT.parseUnits(part.uiAmountString, token.decimals);
-                added = true;
-              } catch (err) {
-                added = false;
-              }
-            }
-            if (!added && part.amount !== null) {
-              total += BigInt(part.amount);
-              added = true;
-            }
-            if (!added) {
-              entry.error = 'unexpected response';
-              return entry;
-            }
-          }
-          entry.amount = total.toString();
-          return entry;
-        });
-      } catch (err) {
-        if (signal && signal.aborted) throw err;
-        lastError = err;
-      }
+    var shared = window.RotorBalanceProviders;
+    if (!shared || typeof shared.solanaTokenReads !== 'function') {
+      return tokens.map(function (token) {
+        return {
+          symbol: token.symbol,
+          decimals: token.decimals,
+          error: 'The Solana token reader did not load.'
+        };
+      });
     }
-    var message = lastError && lastError.message ? lastError.message : 'unavailable';
-    return tokens.map(function (token) {
-      return { symbol: token.symbol, decimals: token.decimals, error: message };
-    });
+    var results = await shared.solanaTokenReads(SOLANA_RPC_URLS, [address], tokens, { signal: signal });
+    return results[address];
   }
 
   async function fetchSolana(address, signal) {

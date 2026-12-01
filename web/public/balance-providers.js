@@ -212,107 +212,232 @@
     };
   }
 
-  /* One JSON-RPC batch carries the stablecoin reads for the whole page: one
-   * `getTokenAccountsByOwner` per address per mint, never one HTTP request
-   * per row. */
-  function solanaTokenBatch(unique, tokens) {
-    var body = [];
-    var calls = [];
-    unique.forEach(function (address) {
-      tokens.forEach(function (token, tokenIndex) {
-        var id = body.length + 1;
-        body.push({
-          jsonrpc: '2.0',
-          id: id,
-          method: 'getTokenAccountsByOwner',
-          params: [address, { mint: token.address }, { encoding: 'jsonParsed', commitment: 'confirmed' }]
-        });
-        calls.push({ address: address, token: token, tokenIndex: tokenIndex, id: id });
-      });
-    });
-    return { body: body, calls: calls };
-  }
+  /* Solana token balances are read without an indexer: the associated token
+   * account of (owner, mint) is derived locally by the WASM core (`solana_ata`
+   * in `key-tools.js`), and one unindexed `getMultipleAccounts` request per
+   * 100 accounts returns the raw account bytes. The indexed
+   * `getTokenAccountsByOwner` is refused by the public RPCs, so it is never
+   * used. */
+  var SOLANA_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  var SOLANA_ATA_CHUNK = 100;
 
-  /* `uiAmountString` is the provider's decimal string; RotorAmount parses it
-   * exactly. The raw `amount` is the fallback for a body without it. */
-  function solanaTokenAmount(item, decimals, codec) {
-    var amounts = codec && typeof codec.parseSolanaTokenAccounts === 'function'
-      ? codec.parseSolanaTokenAccounts(item)
-      : null;
-    if (!amounts) return null;
-    var amountApi = root.RotorAmount;
-    var total = 0n;
-    for (var index = 0; index < amounts.length; index += 1) {
-      var part = amounts[index];
-      if (!part) return null;
-      var added = false;
-      if (part.uiAmountString !== null && amountApi && typeof amountApi.parseUnits === 'function') {
-        try {
-          total += amountApi.parseUnits(part.uiAmountString, decimals);
-          added = true;
-        } catch (err) {
-          added = false;
-        }
-      }
-      if (!added && part.amount !== null) {
-        try {
-          total += BigInt(part.amount);
-          added = true;
-        } catch (err) {
-          added = false;
-        }
-      }
-      if (!added) return null;
+  var solanaWasmPromise = null;
+
+  function solanaKeyTools() {
+    var tools = root.RotorKeyTools;
+    if (!tools || typeof tools.loadWasm !== 'function' ||
+        typeof tools.upload !== 'function' || typeof tools.wasmText !== 'function') {
+      return null;
     }
-    return total.toString();
+    return tools;
   }
 
-  async function solanaTokenReads(urls, unique, tokens) {
-    var codec = cacheApi();
-    var batch = solanaTokenBatch(unique, tokens);
+  function solanaWasm(tools) {
+    if (!tools) return Promise.reject(new Error('The Solana account reader did not load (/key-tools.js).'));
+    if (!solanaWasmPromise) {
+      solanaWasmPromise = Promise.resolve(tools.loadWasm()).catch(function (err) {
+        solanaWasmPromise = null;
+        throw err;
+      });
+    }
+    return solanaWasmPromise;
+  }
+
+  /* `solana_ata` replies with a freshly allocated JSON blob packed as
+   * `(pointer << 32) | length`; the u64 reaches JS as a BigInt. The reply is
+   * `{"address": …}` or `{"error": …}`, and the allocation is freed here. */
+  async function solanaAta(owner, mint) {
+    var tools = solanaKeyTools();
+    var wasm = await solanaWasm(tools);
+    if (typeof wasm.solana_ata !== 'function') {
+      throw new Error('The calculation core cannot derive Solana token accounts (rebuild crates/rotor-wasm).');
+    }
+    var ownerBlob = tools.upload(wasm, String(owner));
+    var mintBlob = null;
+    var reply = null;
+    try {
+      mintBlob = tools.upload(wasm, String(mint));
+      var packed = wasm.solana_ata(ownerBlob.pointer, ownerBlob.length, mintBlob.pointer, mintBlob.length);
+      if (typeof packed !== 'bigint') throw new Error('unexpected ABI reply');
+      var value = packed;
+      var pointer = Number((value >> 32n) & 0xffffffffn) >>> 0;
+      var length = Number(value & 0xffffffffn) >>> 0;
+      if (!pointer || !length) throw new Error('The calculation core could not allocate the ATA reply.');
+      try {
+        reply = JSON.parse(tools.wasmText(wasm, pointer, length));
+      } finally {
+        wasm.dealloc(pointer, length);
+      }
+    } finally {
+      if (mintBlob) wasm.dealloc(mintBlob.pointer, mintBlob.length);
+      wasm.dealloc(ownerBlob.pointer, ownerBlob.length);
+    }
+    if (reply && typeof reply.address === 'string' && reply.address) return reply.address;
+    throw new Error(reply && typeof reply.error === 'string' ? reply.error : 'Solana ATA derivation failed.');
+  }
+
+  function base64Bytes(text) {
+    if (typeof root.atob !== 'function') throw new Error('Base64 decoding is unavailable.');
+    var binary = root.atob(text);
+    var bytes = new Uint8Array(binary.length);
+    for (var index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  }
+
+  function solanaMintBytes(mint, tools) {
+    if (!tools || typeof tools.base58Decode !== 'function') {
+      throw new Error('The Solana account reader did not load (/key-tools.js).');
+    }
+    var bytes = tools.base58Decode(String(mint));
+    if (bytes.length !== 32) throw new Error('not a Solana mint address');
+    return bytes;
+  }
+
+  /* A token account owns 165 bytes: the mint at 0..32 and the little-endian
+   * u64 amount at 64..72. A wrong program owner or a foreign mint is an error
+   * for that token, never a zero; a `null` account is a real zero. Decimals
+   * come from the SSOT entry, never from the account. */
+  function solanaAccountAmount(account, mintBytes) {
+    if (account === null || account === undefined) return '0';
+    if (!account || typeof account !== 'object') throw new Error('unexpected response');
+    if (account.owner !== SOLANA_TOKEN_PROGRAM) throw new Error('not a token account');
+    var data = account.data;
+    var encoded = Array.isArray(data) ? data[0] : data;
+    if (typeof encoded !== 'string' || !encoded) throw new Error('unexpected token account data');
+    var bytes;
+    try {
+      bytes = base64Bytes(encoded);
+    } catch (err) {
+      throw new Error('unexpected token account data');
+    }
+    if (bytes.length < 72) throw new Error('unexpected token account data');
+    for (var index = 0; index < 32; index += 1) {
+      if (bytes[index] !== mintBytes[index]) throw new Error('wrong mint');
+    }
+    var amount = 0n;
+    for (var offset = 71; offset >= 64; offset -= 1) {
+      amount = (amount << 8n) | BigInt(bytes[offset]);
+    }
+    return amount.toString();
+  }
+
+  function solanaAtaChunks(addresses) {
+    var chunks = [];
+    for (var index = 0; index < addresses.length; index += SOLANA_ATA_CHUNK) {
+      chunks.push(addresses.slice(index, index + SOLANA_ATA_CHUNK));
+    }
+    return chunks;
+  }
+
+  /* One unindexed read per chunk, providers in SSOT order (the official host
+   * answers a browser 403, publicnode is the working fallback). The response
+   * is one entry per requested account in the SAME ORDER, a `null` for an
+   * account that does not exist. */
+  async function solanaAccountValues(urls, addresses, options) {
+    var signal = options && options.signal ? options.signal : null;
+    var body = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'getMultipleAccounts',
+      params: [addresses, { encoding: 'base64', commitment: 'confirmed' }]
+    };
+    var lastError = null;
+    for (var index = 0; index < urls.length; index += 1) {
+      try {
+        var init = {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        };
+        if (signal) init.signal = signal;
+        var data = await requestJson(urls[index], init);
+        if (data && data.error && data.error.message) throw new Error(data.error.message);
+        var values = data && data.result && data.result.value;
+        if (!Array.isArray(values) || values.length !== addresses.length) {
+          throw new Error('unexpected response');
+        }
+        return values;
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('unexpected response');
+  }
+
+  /* Derive every (owner, mint) ATA, then read the unique accounts in chunks of
+   * 100. A derivation or account failure marks that token only; the native
+   * balance is untouched. */
+  async function solanaTokenReads(urls, unique, tokens, options) {
+    var signal = options && options.signal ? options.signal : null;
     var results = {};
     unique.forEach(function (address) {
       results[address] = tokens.map(tokenEntry);
     });
-    var items = null;
-    var lastError = null;
-    for (var index = 0; index < urls.length; index += 1) {
+    var tools = solanaKeyTools();
+    var mints = [];
+    var mintErrors = [];
+    tokens.forEach(function (token, index) {
       try {
-        var data = await requestJson(urls[index], {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(batch.body)
-        });
-        items = Array.isArray(data) ? data : [data];
-        break;
+        mints[index] = solanaMintBytes(token.address, tools);
+        mintErrors[index] = null;
       } catch (err) {
-        lastError = err;
+        mints[index] = null;
+        mintErrors[index] = errorMessage(err);
+      }
+    });
+    var spots = [];
+    for (var addressIndex = 0; addressIndex < unique.length; addressIndex += 1) {
+      if (signal && signal.aborted) throw signal.reason || new Error('Aborted');
+      for (var tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
+        var entry = results[unique[addressIndex]][tokenIndex];
+        if (!mints[tokenIndex]) {
+          entry.error = mintErrors[tokenIndex];
+          continue;
+        }
+        try {
+          var ata = await solanaAta(unique[addressIndex], tokens[tokenIndex].address);
+          spots.push({ ata: ata, address: unique[addressIndex], tokenIndex: tokenIndex });
+        } catch (err) {
+          entry.error = errorMessage(err);
+        }
       }
     }
-    if (!items) {
-      var message = errorMessage(lastError);
-      unique.forEach(function (address) {
-        results[address].forEach(function (token) { token.error = message; });
+    var byAta = {};
+    spots.forEach(function (spot) {
+      if (!byAta[spot.ata]) byAta[spot.ata] = [];
+      byAta[spot.ata].push(spot);
+    });
+    var atas = Object.keys(byAta);
+    var chunks = solanaAtaChunks(atas);
+    for (var chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+      var chunk = chunks[chunkIndex];
+      var values;
+      try {
+        values = await solanaAccountValues(urls, chunk, options);
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+        var message = errorMessage(err);
+        chunk.forEach(function (ata) {
+          byAta[ata].forEach(function (spot) {
+            results[spot.address][spot.tokenIndex].error = message;
+          });
+        });
+        continue;
+      }
+      chunk.forEach(function (ata, index) {
+        byAta[ata].forEach(function (spot) {
+          var target = results[spot.address][spot.tokenIndex];
+          try {
+            target.amount = solanaAccountAmount(values[index], mints[spot.tokenIndex]);
+          } catch (err) {
+            target.error = errorMessage(err);
+          }
+        });
       });
-      return results;
     }
-    var byId = {};
-    items.forEach(function (item) {
-      if (item && item.id !== undefined) byId[item.id] = item;
-    });
-    batch.calls.forEach(function (call) {
-      var entry = results[call.address][call.tokenIndex];
-      var item = byId[call.id];
-      if (!item || item.error) {
-        entry.error = item && item.error && item.error.message
-          ? item.error.message
-          : 'unexpected response';
-        return;
-      }
-      var amount = solanaTokenAmount(item, call.token.decimals, codec);
-      if (amount === null) entry.error = 'unexpected response';
-      else entry.amount = amount;
-    });
     return results;
   }
 
@@ -346,8 +471,21 @@
       values[address] = { balance: amounts[index] || '0' };
     });
     var tokens = options && options.tokens === false ? [] : tokensForChain('solana');
-    if (tokens.length && cacheApi()) {
-      var tokenResults = await solanaTokenReads(urls, unique, tokens);
+    if (tokens.length) {
+      var tokenResults;
+      try {
+        tokenResults = await solanaTokenReads(urls, unique, tokens);
+      } catch (err) {
+        var message = errorMessage(err);
+        tokenResults = {};
+        unique.forEach(function (address) {
+          tokenResults[address] = tokens.map(function (token) {
+            var entry = tokenEntry(token);
+            entry.error = message;
+            return entry;
+          });
+        });
+      }
       unique.forEach(function (address) {
         if (values[address] && tokenResults[address]) values[address].tokens = tokenResults[address];
       });
@@ -889,7 +1027,10 @@
     uniqueAddresses: uniqueAddresses,
     tokensForChain: tokensForChain,
     solanaBatchBody: solanaBatchBody,
-    solanaTokenBatch: solanaTokenBatch,
+    solanaTokenReads: solanaTokenReads,
+    solanaAta: solanaAta,
+    solanaAccountAmount: solanaAccountAmount,
+    SOLANA_TOKEN_PROGRAM: SOLANA_TOKEN_PROGRAM,
     haskoinBatchUrl: haskoinBatchUrl,
     blockcypherDogeBatchUrl: blockcypherDogeBatchUrl,
     parseTonApiAccounts: parseTonApiAccounts,

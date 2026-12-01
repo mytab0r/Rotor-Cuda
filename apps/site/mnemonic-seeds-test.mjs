@@ -15,6 +15,17 @@ require("./amount.js");
 require("./balance-cache.js");
 require("./balance-providers.js");
 require("./key-tools.js");
+/* The shared Solana token reader derives real ATAs; load the committed wasm
+ * artifact instead of the key-tools network loader (the RPC fetch is stubbed). */
+const solanaWasmPath = fileURLToPath(new URL("./rotor_wasm.wasm", import.meta.url));
+let solanaWasmExports = null;
+globalThis.RotorKeyTools.loadWasm = async function loadRealWasm() {
+  if (!solanaWasmExports) {
+    const module = await WebAssembly.instantiate(await readFile(solanaWasmPath), {});
+    solanaWasmExports = module.instance.exports;
+  }
+  return solanaWasmExports;
+};
 const providers = globalThis.RotorBalanceProviders;
 const scriptPath = fileURLToPath(new URL("./mnemonic-seeds.js", import.meta.url));
 const browsePath = fileURLToPath(new URL("./browse.js", import.meta.url));
@@ -975,43 +986,215 @@ test("stablecoin-evm-batch: token calls join the balance batch and a token error
   }
 });
 
-test("stablecoin-solana-batch: one token request covers every address and zero accounts are zero", async () => {
+test("stablecoin-solana-ata: the derived ATA of each SSOT token is requested", async () => {
   const requests = [];
   const previousFetch = globalThis.fetch;
   const solana = globalThis.RotorChains.bySlug.solana;
+  const usdc = solana.tokens.find((token) => token.symbol === "USDC");
   const usdt = solana.tokens.find((token) => token.symbol === "USDT");
+  const owner = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+  const atas = {
+    [usdc.address]: "FzbcyEZ9m8xjtergWgWDq7mfPoHEbboBF791B6cTpzbq",
+    [usdt.address]: "CyBjGpte4Npi5zNkdtWumPxVW4kpMR8BuFSbA587xZES",
+  };
   const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
-    requests.push({ url: String(url), body });
-    if (!Array.isArray(body)) {
-      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 0 }] } });
+    requests.push(body);
+    if (body.params[0][0] === owner) {
+      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 1000 }] } });
     }
-    return response(body.map((item) => {
-      if (item.params[1].mint === usdt.address) {
-        return {
-          jsonrpc: "2.0",
-          id: item.id,
-          result: {
-            value: [{
-              account: { data: { parsed: { info: { tokenAmount: { amount: "25000000", uiAmountString: "25" } } } } },
-            }],
-          },
-        };
-      }
-      return { jsonrpc: "2.0", id: item.id, result: { value: [] } };
-    }));
+    assertEqual(body.method, "getMultipleAccounts", "the token read is unindexed");
+    assertEqual(body.params[1].encoding, "base64", "accounts come back as base64");
+    return response({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { value: body.params[0].map(() => null) },
+    });
   };
   try {
-    const result = await providers.fetchProvider(api.providerMetaFor("solana"), ["solAddr"]);
-    assertEqual(requests.length, 2, "one native request plus one token batch");
-    assertEqual(requests[1].body.length, solana.tokens.length, "one token call per mint");
-    const value = result.values.solAddr;
-    assertEqual(value.balance, "0", "native lamports stay zero");
-    const usdtEntry = value.tokens.find((token) => token.symbol === "USDT");
+    const result = await providers.fetchProvider(api.providerMetaFor("solana"), [owner]);
+    assertEqual(requests.length, 2, "one native read plus one token read");
+    const tokenAddresses = requests[1].params[0];
+    assertEqual(tokenAddresses.length, 2, "one ATA per SSOT token");
+    assert(tokenAddresses.includes(atas[usdc.address]), "the USDC ATA from the D1 vector is requested");
+    assert(tokenAddresses.includes(atas[usdt.address]), "the USDT ATA from the D1 vector is requested");
+    const value = result.values[owner];
+    assertEqual(value.balance, "1000", "native lamports load");
+    assertEqual(value.tokens.find((token) => token.symbol === "USDC").amount, "0", "a null account is a real zero");
+    assertEqual(value.tokens.find((token) => token.symbol === "USDT").amount, "0", "both tokens report zero");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-solana-ata: 60 owners and two mints become two reads of at most 100", async () => {
+  const owners = [];
+  for (let index = 0; index < 60; index += 1) {
+    const bytes = new Uint8Array(32);
+    bytes[0] = index + 1;
+    bytes[31] = 0x7f;
+    owners.push(globalThis.RotorKeyTools.base58Encode(bytes));
+  }
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    return response({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { value: body.params[0].map(() => null) },
+    });
+  };
+  try {
+    await providers.fetchProvider(api.providerMetaFor("solana"), owners);
+    assertEqual(requests.length, 3, "one native read plus two token chunks");
+    const tokenReads = requests.slice(1);
+    assertEqual(tokenReads[0].params[0].length, 100, "the first chunk is full");
+    assertEqual(tokenReads[1].params[0].length, 20, "the second chunk carries the rest");
+    assert(
+      tokenReads.every((body) => body.params[0].length <= 100),
+      "no getMultipleAccounts request exceeds 100 accounts"
+    );
+    assert(
+      tokenReads.every((body) => body.method === "getMultipleAccounts"),
+      "no indexed getTokenAccountsByOwner call is made"
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-solana-ata: a wrong mint or program owner is a token error, native intact", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const solana = globalThis.RotorChains.bySlug.solana;
+  const usdc = solana.tokens.find((token) => token.symbol === "USDC");
+  const usdt = solana.tokens.find((token) => token.symbol === "USDT");
+  const owner = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+  const usdcAta = "FGETo8T8wMcN2wCjav8VK6eh3dLk63evNDPxzLSJra8B";
+  const usdtAta = "TB5FCqbNsnuLQgEjUuPaT9qtVPTT4U1A8rvi7qzEj2M";
+  const account = (mint, amount, overrides) => {
+    const bytes = new Uint8Array(165);
+    bytes.set(globalThis.RotorKeyTools.base58Decode(mint), 0);
+    let value = BigInt(amount);
+    for (let index = 0; index < 8; index += 1) {
+      bytes[64 + index] = Number(value & 0xffn);
+      value >>= 8n;
+    }
+    return Object.assign({
+      owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      data: [Buffer.from(bytes).toString("base64"), "base64"],
+      executable: false,
+      lamports: 2039280,
+      rentEpoch: 0,
+    }, overrides || {});
+  };
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (body.params[0][0] === owner) {
+      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 12345 }] } });
+    }
+    return response({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        value: body.params[0].map((ata) => {
+          if (ata === usdcAta) return account(usdt.address, 5);
+          if (ata === usdtAta) return account(usdt.address, 9, { owner: "11111111111111111111111111111111" });
+          throw new Error(`unexpected ATA ${ata}`);
+        }),
+      },
+    });
+  };
+  try {
+    const result = await providers.fetchProvider(api.providerMetaFor("solana"), [owner]);
+    const value = result.values[owner];
     const usdcEntry = value.tokens.find((token) => token.symbol === "USDC");
-    assertEqual(usdtEntry.amount, "25000000", "uiAmountString sums to raw units");
-    assertEqual(usdcEntry.amount, "0", "no token account is a real zero");
+    const usdtEntry = value.tokens.find((token) => token.symbol === "USDT");
+    assertEqual(value.balance, "12345", "the native balance is untouched by a token failure");
+    assertEqual(usdcEntry.error, "wrong mint", "an account carrying another mint is an error");
+    assertEqual(usdcEntry.amount, undefined, "a wrong mint is never a zero");
+    assertEqual(usdtEntry.error, "not a token account", "an account from another program is an error");
+    assertEqual(usdtEntry.amount, undefined, "a wrong program owner is never a zero");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-solana-ata: the u64 at offset 64 is decoded little-endian", async () => {
+  const previousFetch = globalThis.fetch;
+  const solana = globalThis.RotorChains.bySlug.solana;
+  const usdc = solana.tokens.find((token) => token.symbol === "USDC");
+  const owner = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+  const usdcAta = "FzbcyEZ9m8xjtergWgWDq7mfPoHEbboBF791B6cTpzbq";
+  const bytes = new Uint8Array(165);
+  bytes.set(globalThis.RotorKeyTools.base58Decode(usdc.address), 0);
+  let atomic = 1972502781730n;
+  for (let index = 0; index < 8; index += 1) {
+    bytes[64 + index] = Number(atomic & 0xffn);
+    atomic >>= 8n;
+  }
+  const account = {
+    owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    data: [Buffer.from(bytes).toString("base64"), "base64"],
+    executable: false,
+    lamports: 2039280,
+    rentEpoch: 0,
+  };
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.params[0][0] === owner) {
+      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 0 }] } });
+    }
+    return response({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { value: body.params[0].map((ata) => (ata === usdcAta ? account : null)) },
+    });
+  };
+  try {
+    const result = await providers.fetchProvider(api.providerMetaFor("solana"), [owner]);
+    const value = result.values[owner];
+    assertEqual(
+      value.tokens.find((token) => token.symbol === "USDC").amount,
+      "1972502781730",
+      "the 165-byte account's little-endian u64 is read at offset 64"
+    );
+    assertEqual(
+      value.tokens.find((token) => token.symbol === "USDT").amount,
+      "0",
+      "the absent USDT account stays a zero"
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-solana-ata: an RPC error is a token error, not a zero", async () => {
+  const previousFetch = globalThis.fetch;
+  const owner = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.params[0][0] === owner) {
+      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 777 }] } });
+    }
+    return response({ jsonrpc: "2.0", id: 1, error: { message: "provider refused" } });
+  };
+  try {
+    const result = await providers.fetchProvider(api.providerMetaFor("solana"), [owner]);
+    const value = result.values[owner];
+    assertEqual(value.balance, "777", "the native balance survives a failed token read");
+    value.tokens.forEach((token) => {
+      assertEqual(token.error, "provider refused", `${token.symbol} keeps its own RPC error`);
+      assertEqual(token.amount, undefined, `${token.symbol} is never reported as zero`);
+    });
   } finally {
     globalThis.fetch = previousFetch;
   }

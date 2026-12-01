@@ -97,6 +97,10 @@ export function isTestPath(filePath, testGlobs = DEFAULT_TEST_GLOBS) {
 // Excluding them keeps the gate honest instead of demanding a red test that
 // cannot exist.
 const DOC_PATH_RE = /^(?:docs|openspec)\//i;
+// Generated binaries (the WASM core among them) cannot be reverted as text
+// patches, and their behaviour is covered by the tests that load them rather
+// than by reverting the artefact itself.
+const BINARY_PATH_RE = /\.(?:wasm|png|jpe?g|gif|webp|ico|pdf|zip|gz|br|woff2?)$/i;
 
 export function selectRevertableFiles(
   files,
@@ -107,6 +111,7 @@ export function selectRevertableFiles(
     .filter(Boolean)
     .filter((filePath) => !isTestPath(filePath, testGlobs))
     .filter((filePath) => !DOC_PATH_RE.test(filePath))
+    .filter((filePath) => !BINARY_PATH_RE.test(filePath))
     .filter(
       (filePath) =>
         includeGlobs.length === 0 ||

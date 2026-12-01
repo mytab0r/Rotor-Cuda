@@ -20,7 +20,7 @@
     {
       "source": "apps/site/balance-providers.js",
       "target": "web/public/balance-providers.js",
-      "sha256": "64e16dadec76f1243ccddf9057b19e0aface66e2ba8d073e591e9320e51eb11e"
+      "sha256": "4ddd5843c4f3d4dc80c58655dd9b37cd8c418144eb2b3db9d30eb8a041f4a671"
     },
     {
       "source": "apps/site/chains.generated.js",
@@ -55,7 +55,7 @@
     {
       "source": "apps/site/rotor_wasm.wasm",
       "target": "web/public/rotor_wasm.wasm",
-      "sha256": "2f03cb86cb15cee730514416ebe5f19330218a66795af06be694d1c1fd8ef8f3"
+      "sha256": "cd445d13a50e0e0e2ba1b24f87386a0f492dfc8f88c963b9248ec276aba3dbd1"
     },
     {
       "source": "apps/site/seed-studio.css",

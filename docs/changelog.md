@@ -16,6 +16,9 @@ answer).
   that have a stablecoin contract, not only the native coin. The amounts count
   toward the USD total; a provider that cannot answer marks that token
   unavailable instead of zero. (ROT-569)
+- **USDT and USDC on Solana** now load without a provider key: the page derives
+  the token account from the address locally and reads it through the public
+  RPC, so the Solana rows no longer show those tokens as unavailable. (ROT-579)
 
 ## 2.7.0 — 2026-11-25
 
