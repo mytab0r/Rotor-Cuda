@@ -915,10 +915,35 @@ test("every epic in data/milestones.json belongs to exactly one milestone", () =
     "Wallet: signing, history and portfolio",
     "a swap proposal is wallet work, not an Astro cutover",
   );
+  for (const epic of ["wallet-sweep", "stablecoin-balances", "solana-token-accounts"]) {
+    assert.equal(
+      milestoneFor({ changeId: epic, milestones })?.title,
+      "Wallet: signing, history and portfolio",
+      `${epic} spans areas; an explicit epic mapping keeps its issues in one milestone`,
+    );
+  }
   assert.equal(
     milestoneFor({ changeId: "product-split", milestones }).title,
     "Product split: site, desktop and wallet",
   );
+});
+
+test("the docs release-plan table matches data/milestones.json", () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const milestones = JSON.parse(
+    fs.readFileSync(path.join(root, "data", "milestones.json"), "utf8"),
+  );
+  const doc = fs.readFileSync(path.join(root, "docs", "process", "task-tracking.md"), "utf8");
+  for (const milestone of milestones) {
+    const row = doc.split(/\r?\n/).find((line) => line.startsWith(`| ${milestone.title} | `));
+    assert.ok(row, `no release-plan row for "${milestone.title}" in docs/process/task-tracking.md`);
+    const epics = row.split("|")[2].split(",").map((epic) => epic.trim());
+    assert.deepEqual(
+      epics,
+      milestone.match?.epics ?? [],
+      `the release-plan row for "${milestone.title}" is stale`,
+    );
+  }
 });
 
 test("priority and severity defaults, inheritance and explicit declarations", () => {

@@ -10,6 +10,8 @@
         "product-strategy",
         "send-wif-keys",
         "site-wallet-studio",
+        "solana-token-accounts",
+        "stablecoin-balances",
         "tx-sign-broadcast",
         "wallet-account-link",
         "wallet-history",
@@ -17,6 +19,7 @@
         "wallet-portfolio",
         "wallet-seed-phrase",
         "wallet-swap",
+        "wallet-sweep",
         "wallet-top-assets-wif",
         "walletconnect-deeplinks"
       ]
