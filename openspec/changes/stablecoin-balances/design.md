@@ -4,7 +4,7 @@
 
 `data/chains.json` gains `tokens: [{symbol, address, decimals}]` on every chain
 that has a stablecoin. `scripts/gen-ssot.mjs` validates each entry (address
-format per family, `decimals` an integer 0..30, no duplicate pair) and emits it
+format per family, `decimals` an integer 0..18, no duplicate pair) and emits it
 into `apps/site/chains.generated.js` as `RotorChains.bySlug[slug].tokens`.
 TRON's list is the same one the swap already uses (`swap.tokens`); the generator
 emits the addresses from that list into `tokens` rather than a second copy, so a
