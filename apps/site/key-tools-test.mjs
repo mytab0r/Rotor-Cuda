@@ -833,6 +833,19 @@ for (const id of ["evm", "evm_arbitrum", "evm_optimism", "evm_base", "evm_zksync
 assert(tools.chainMeta("evm_bnb").ticker === "BNB", "BNB key row prints BNB");
 assert(tools.chainMeta("evm_polygon").ticker === "POL", "Polygon key row prints POL");
 assert(tools.chainMeta("tron").ticker === "TRX" && tools.chainMeta("tron").decimals === 6, "TRON unit");
+// The key table names the network, not the ticker: six EVM rows would all read
+// "ETH" otherwise. Each row also lists the stablecoins it checks.
+assert(tools.chainMeta("evm").name === "Ethereum", "the Ethereum row is named Ethereum");
+assert(tools.chainMeta("evm_arbitrum").name === "Arbitrum", "the Arbitrum row is named Arbitrum");
+assert(
+  tools.chainMeta("evm").tokens.map((token) => token.symbol).sort().join(",") === "USDC,USDT",
+  "the Ethereum row checks USDC and USDT",
+);
+assert(
+  tools.chainMeta("evm_arbitrum").tokens.map((token) => token.symbol).join(",") === "USDC",
+  "the Arbitrum row checks USDC",
+);
+assert(tools.chainMeta("btc_legacy").tokens.length === 0, "a chain without contracts lists no tokens");
 assert(
   ["ton_v3r2", "ton_v4r2", "ton_w5"].every((id) => tools.chainMeta(id).icon === "chain-ton"),
   "every TON row keeps the TON icon",
