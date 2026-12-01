@@ -19,6 +19,7 @@ require("./amount.js");
 require("./key-tools.js");
 const evm = require("./wallet-evm.js");
 const run = require("./wallet-sweep-run.js");
+const planner = require("./wallet-sweep.js");
 
 const EVM_DEST = "0x52908400098527886E0F7030069857D2E4169EE7";
 const TRON_DEST = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
@@ -110,6 +111,77 @@ test("TRON stablecoins come from its SSOT swap token table, not a page copy", ()
     run.stablecoinsForChain(ethereum).map((token) => token.symbol).sort(),
     ["USDC", "USDT"]
   );
+});
+
+test("a token read is bound to the contract address, not the symbol", () => {
+  const token = {
+    symbol: "USDT",
+    address: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    decimals: 6,
+  };
+  const wrongSymbol = {
+    symbol: "USDC",
+    address: "0xdac17f958d2ee523a2206206994597c13d831ec7",
+    amount: "42",
+  };
+  assert.equal(run.matchSweepToken(token, [wrongSymbol], "evm"), wrongSymbol);
+  const otherContract = {
+    symbol: "USDT",
+    address: "0x55d398326f99059fF775485246999027B3197955",
+    amount: "99",
+  };
+  assert.equal(run.matchSweepToken(token, [otherContract], "evm"), null);
+  const sameSymbolNoAddress = { symbol: "USDT", amount: "7" };
+  assert.equal(run.matchSweepToken(token, [otherContract, sameSymbolNoAddress], "evm"),
+    sameSymbolNoAddress);
+});
+
+/* ------------------------------------------------------ TRON fee pool */
+
+test("a TRON token fee includes the 345 SUN bandwidth burn", () => {
+  assert.equal(run.TRON_BANDWIDTH_FEE_SUN, 345n);
+  assert.equal(run.tronTokenFeeSun(50000n), 50345n);
+  assert.equal(run.tronTokenFeeSun(0n), 345n);
+  assert.throws(() => run.tronTokenFeeSun(-1n), /negative/);
+});
+
+test("the TRON native remainder reserves the token fee including bandwidth", () => {
+  const tokenFee = run.tronTokenFeeSun(50000n); // 50345 SUN
+  const plan = planner.planChain({
+    chain: "tron",
+    nativeSymbol: "TRX",
+    native: "100000",
+    nativeDecimals: 6,
+    minNativeSend: "1",
+    tokens: [{
+      symbol: "USDT",
+      address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      decimals: 6,
+      amount: "2500000",
+    }],
+    fees: { nativeTransfer: "1000", tokenTransfer: tokenFee.toString() },
+  });
+  // 50345 x 1.2 = 60414; 100000 - 60414 - 1000 = 38586.
+  assert.deepEqual(plan.refusals, []);
+  assert.equal(plan.tokenFees, "60414");
+  assert.equal(plan.nativeRemainder, "38586");
+
+  const refused = planner.planChain({
+    chain: "tron",
+    nativeSymbol: "TRX",
+    native: "50000",
+    nativeDecimals: 6,
+    minNativeSend: "1",
+    tokens: [{
+      symbol: "USDT",
+      address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      decimals: 6,
+      amount: "2500000",
+    }],
+    fees: { nativeTransfer: "1000", tokenTransfer: tokenFee.toString() },
+  });
+  assert.equal(refused.steps.length, 0);
+  assert.match(refused.refusals[0], /cannot cover the token transfer fees/);
 });
 
 /* --------------------------------------------------------------- relay */

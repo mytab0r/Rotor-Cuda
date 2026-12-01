@@ -4857,14 +4857,12 @@
     var wanted = sweepRun.stablecoinsForChain(chain);
     for (var index = 0; index < wanted.length; index += 1) {
       var token = wanted[index];
-      var read = null;
-      var reads = Array.isArray(value.tokens) ? value.tokens : [];
-      for (var j = 0; j < reads.length; j += 1) {
-        if (reads[j] && reads[j].symbol === token.symbol) { read = reads[j]; break; }
-      }
+      /* Bind the read to the SSOT contract; a same-symbol read from another
+       * contract is not this token, so it is never signed as a zero transfer. */
+      var read = sweepRun.matchSweepToken(token, value.tokens, chain.family);
       if (!read) {
         throw new Error('The ' + token.symbol + ' balance on ' + chain.name +
-          ' was not returned by the provider.');
+          ' was not returned for contract ' + token.address + '.');
       }
       if (read.error) {
         throw new Error('The ' + token.symbol + ' balance on ' + chain.name +
@@ -5032,9 +5030,11 @@
     return { native: BigInt(value.balance), tokens: tokens };
   }
 
-  /* TRON energy for one token transfer: the provider's constant call on the
-   * same transfer, priced with the chain's getEnergyFee. The planner adds the
-   * same 20% buffer the EVM path uses. */
+  /* TRON fee for one token transfer: the provider's constant call on the same
+   * transfer, priced with the chain's getEnergyFee, plus the 345 SUN bandwidth
+   * burn a TRC-20 transfer pays without staked bandwidth (the run module owns
+   * the constant and its source note). The planner adds the same 20% buffer
+   * the EVM path uses. */
   async function estimateTronEnergyFee(network, owner, destination, token, amount) {
     var ownerHex = keyTools.tronHexAddress(owner);
     var toHex = keyTools.tronHexAddress(destination);
@@ -5063,7 +5063,7 @@
           if (list[j] && list[j].key === 'getEnergyFee') price = BigInt(list[j].value);
         }
         if (price <= 0n) throw new Error('the chain returned no energy price');
-        return energy * price;
+        return sweepRun.tronTokenFeeSun(energy * price);
       } catch (err) {
         lastError = err;
       }
@@ -5145,7 +5145,8 @@
         block.appendChild(list);
         if (item.family === 'tron' && item.feeLimitSun > 0n) {
           appendSweepLine(block, 'TRON fee limit per token transfer: ' +
-            AMOUNT.formatUnits(item.feeLimitSun, 6) + ' TRX.', 'muted');
+            AMOUNT.formatUnits(item.feeLimitSun, 6) + ' TRX (energy plus ' +
+            sweepRun.TRON_BANDWIDTH_FEE_SUN.toString() + ' SUN bandwidth).', 'muted');
         }
       }
       sweepReviewList.appendChild(block);

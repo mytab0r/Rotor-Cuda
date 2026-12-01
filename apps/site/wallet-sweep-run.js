@@ -120,6 +120,49 @@
     }
   }
 
+  /* Bind a provider token read to the SSOT token. The contract address is the
+   * identity: the same symbol on a different contract (or a provider that
+   * rewrites the symbol) must never be swept as the planned token. A read
+   * without an address (older provider payload) falls back to the symbol. */
+  function matchSweepToken(token, reads, family) {
+    var list = Array.isArray(reads) ? reads : [];
+    var wanted = String(token && token.address ? token.address : '').trim();
+    var normalize = function (address) {
+      var text = String(address == null ? '' : address).trim();
+      return family === 'evm' ? text.toLowerCase() : text;
+    };
+    if (wanted) {
+      var wantedKey = normalize(wanted);
+      for (var i = 0; i < list.length; i += 1) {
+        if (list[i] && typeof list[i].address === 'string' && list[i].address.trim() &&
+            normalize(list[i].address) === wantedKey) {
+          return list[i];
+        }
+      }
+    }
+    /* Only a read without an address may fall back to the symbol: a read that
+     * names a different contract is not this token even if the symbol matches. */
+    for (var j = 0; j < list.length; j += 1) {
+      var candidate = list[j];
+      if (!candidate) continue;
+      var hasAddress = typeof candidate.address === 'string' && candidate.address.trim() !== '';
+      if (!hasAddress && candidate.symbol === token.symbol) return candidate;
+    }
+    return null;
+  }
+
+  /* A TRC-20 transfer without staked bandwidth burns bandwidth as well as
+   * energy. TRON prices bandwidth at 1 SUN per byte and a transfer is about
+   * 345 bytes; triggerconstantcontract returns only the energy fields, so the
+   * bandwidth part is the documented conservative constant. */
+  var TRON_BANDWIDTH_FEE_SUN = 345n;
+
+  function tronTokenFeeSun(energyFeeSun) {
+    var energy = BigInt(energyFeeSun === undefined ? 0 : energyFeeSun);
+    if (energy < 0n) throw new Error('The TRON energy fee must not be negative.');
+    return energy + TRON_BANDWIDTH_FEE_SUN;
+  }
+
   function relayPath(chainSlug) {
     if (typeof chainSlug !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(chainSlug)) {
       throw new Error('Unknown relay chain "' + String(chainSlug) + '".');
@@ -394,6 +437,9 @@
   return {
     chainsForEntry: chainsForEntry,
     stablecoinsForChain: stablecoinsForChain,
+    matchSweepToken: matchSweepToken,
+    TRON_BANDWIDTH_FEE_SUN: TRON_BANDWIDTH_FEE_SUN,
+    tronTokenFeeSun: tronTokenFeeSun,
     validateDestination: validateDestination,
     assertSweepArmed: assertSweepArmed,
     relayPath: relayPath,
