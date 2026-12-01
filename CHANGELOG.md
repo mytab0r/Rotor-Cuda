@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.1](https://github.com/mytab0r/Rotor-Cuda/compare/v2.10.0...v2.10.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **site:** name the network in the key table (ROT-589) ([b8e1cd3](https://github.com/mytab0r/Rotor-Cuda/commit/b8e1cd3b6d36d3d7419486d26abf1a7af63f66a6))
+
 ## [2.10.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.9.0...v2.10.0) (2026-12-01)
 
 
