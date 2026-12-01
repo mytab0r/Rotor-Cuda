@@ -1440,7 +1440,7 @@ fn public_pages_and_assets_are_served() {
     let handle = spawn("127.0.0.1:0", temp.path(), TOKEN.to_string()).expect("spawn");
     let addr = handle.addr;
 
-    let checks: [(&str, &[&str]); 12] = [
+    let checks: [(&str, &[&str]); 13] = [
         (
             "/",
             &[
@@ -1504,6 +1504,10 @@ fn public_pages_and_assets_are_served() {
                 "id=\"wallet-swap-quote\"",
                 "/theme.js",
             ],
+        ),
+        (
+            "/private-keys/bitcoin",
+            &["id=\"keys-container\"", "/key-tools.js", "/balance-providers.js"],
         ),
         (
             "/bitcoin-puzzle",
