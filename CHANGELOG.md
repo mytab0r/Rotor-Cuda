@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.9.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.3...v2.9.0) (2026-12-01)
+
+
+### Features
+
+* **site:** USDT and USDC balances on the key and directory pages (ROT-570) ([578948e](https://github.com/mytab0r/Rotor-Cuda/commit/578948e3c6181b803e1ce3a00392ba8a25a5938d))
+
+
+### Documentation
+
+* **spec:** archive the stablecoin-balances change ([670ee20](https://github.com/mytab0r/Rotor-Cuda/commit/670ee2024f89947e465247938dc13aea2d607c53))
+
 ## [2.8.3](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.2...v2.8.3) (2026-11-30)
 
 
