@@ -122,6 +122,13 @@ test("selection excludes test and documentation paths and honours include globs"
     ["apps/site/key.js"],
     "documentation and specs are never reverted: no test can catch prose",
   );
+  assert.deepEqual(
+    selectRevertableFiles(["apps/site/rotor_wasm.wasm", "apps/site/key.js"], {
+      sourceGlobs: ["**/*.js", "**/*.wasm"],
+    }),
+    ["apps/site/key.js"],
+    "generated binaries cannot be reverted as text patches",
+  );
 });
 
 test("integration: reverting a covered change makes the test fail", () => {
