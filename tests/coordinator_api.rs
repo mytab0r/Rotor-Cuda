@@ -3952,6 +3952,7 @@ struct MockRelay {
     records: Arc<Mutex<Vec<(String, String)>>>,
     reject: Arc<AtomicUsize>,
     response_size: Arc<AtomicUsize>,
+    http_error: Arc<AtomicUsize>,
 }
 
 impl MockRelay {
@@ -3961,9 +3962,11 @@ impl MockRelay {
         let records = Arc::new(Mutex::new(Vec::new()));
         let reject = Arc::new(AtomicUsize::new(0));
         let response_size = Arc::new(AtomicUsize::new(0));
+        let http_error = Arc::new(AtomicUsize::new(0));
         let records_thread = Arc::clone(&records);
         let reject_thread = Arc::clone(&reject);
         let response_size_thread = Arc::clone(&response_size);
+        let http_error_thread = Arc::clone(&http_error);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -4010,6 +4013,18 @@ impl MockRelay {
                     .unwrap_or("")
                     .to_string();
                 records_thread.lock().unwrap().push((path.clone(), body));
+                if http_error_thread.load(Ordering::SeqCst) != 0
+                    && !path.starts_with("/wallet/broadcasthex")
+                {
+                    let payload = "<html>upstream failure</html>";
+                    let head = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(payload.as_bytes());
+                    continue;
+                }
                 let rejecting = reject_thread.load(Ordering::SeqCst) != 0;
                 let payload: String = if path.starts_with("/wallet/broadcasthex") {
                     if rejecting {
@@ -4045,11 +4060,17 @@ impl MockRelay {
             records,
             reject,
             response_size,
+            http_error,
         }
     }
 
     fn reject(&self) {
         self.reject.store(1, Ordering::SeqCst);
+    }
+
+    /// Answer EVM RPC with HTTP 500 and a non-JSON-RPC (HTML) body.
+    fn set_http_error(&self) {
+        self.http_error.store(1, Ordering::SeqCst);
     }
 
     /// Pad a successful EVM JSON-RPC result to roughly this many bytes.
@@ -4427,6 +4448,91 @@ fn relay_falls_back_after_a_transport_error() {
         1,
         "a transport failure must be retried on the next provider"
     );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_falls_back_after_an_http_error_without_a_json_rpc_body() {
+    let first = MockRelay::start();
+    first.set_http_error();
+    let second = MockRelay::start();
+    let state = TempState::new("relay-http-fallback");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![first.base.clone(), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+    assert_eq!(
+        first.requests().len(),
+        1,
+        "the first provider is tried once"
+    );
+    assert_eq!(
+        second.requests().len(),
+        1,
+        "a non-JSON-RPC HTTP error must be retried on the next provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_only_accepts_hex_raw_values_with_or_without_a_prefix() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-raw-shape");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    for value in ["", "0x", "0xzz", "zz"] {
+        let body = json!({ "raw": value }).to_string();
+        let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+        assert_eq!(status, 400, "raw {value:?}: {response}");
+        assert!(
+            response.contains("invalid raw transaction"),
+            "raw {value:?}: {response}"
+        );
+    }
+    assert!(
+        mock.requests().is_empty(),
+        "an invalid raw value must not reach a provider"
+    );
+
+    for (value, expected) in [
+        ("0x0a0b", "0x0a0b"),
+        ("0A0B", "0x0A0B"),
+        ("0X0a0b", "0x0a0b"),
+    ] {
+        let body = json!({ "raw": value }).to_string();
+        let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+        assert_eq!(status, 200, "raw {value:?}: {response}");
+        let requests = mock.requests();
+        let sent: serde_json::Value =
+            serde_json::from_str(&requests.last().expect("provider call").1).expect("JSON-RPC");
+        assert_eq!(sent["params"][0], expected, "raw {value:?}");
+    }
+    assert_eq!(mock.requests().len(), 3);
 
     handle.shutdown();
 }
