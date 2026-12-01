@@ -70,6 +70,12 @@ A token call that fails sets an error for that token only; the native balance
 stays whatever it was, and the row shows the token as unavailable instead of
 zero.
 
+A consumer that reads only the native balance can opt out
+(`fetchProvider(meta, addresses, { tokens: false })`): the cabinet wallet's
+top-assets table does, because it owns its stablecoin rows through a separate
+read and its total must never wait for or depend on a token call. The
+directories and the key page keep the default (tokens on).
+
 The directory batch is bounded by what each endpoint accepts. The coordinator's
 `/api/v1/chain/tron/addresses` answers native balances only and takes no
 contract argument, and TonAPI has no bulk jetton endpoint, so TRON token reads

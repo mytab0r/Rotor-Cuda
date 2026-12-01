@@ -1086,6 +1086,69 @@ test("stablecoin-tron-batch: a page above the threshold stays native-only, with 
   }
 });
 
+test("stablecoin-opt-out: a native-only read skips every stablecoin call", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    requests.push({ url: target, body });
+    if (target.includes("/api/v1/chain/tron/address?")) {
+      return response({ chain: "tron", balance_sun: "1000000", tx_count: 0 });
+    }
+    if (Array.isArray(body)) {
+      return response(body.map((item) => ({ jsonrpc: "2.0", id: item.id, result: "0x0" })));
+    }
+    /* The Solana native read is a single (non-batch) request. */
+    return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 0 }] } });
+  };
+  try {
+    const tron = await providers.fetchProvider(api.providerMetaFor("tron"), ["Taddress"], { tokens: false });
+    assertEqual(tron.values.Taddress.balance, "1000000", "the native TRON balance still loads");
+    assertEqual(tron.values.Taddress.tokens, undefined, "the wallet read carries no token list");
+    assert(
+      requests.every((request) => !request.url.includes("triggerconstantcontract")),
+      `a native-only TRON read must not fan out to tokens: ${requests.map((request) => request.url).join(", ")}`
+    );
+
+    requests.length = 0;
+    const ethereum = "0x1111111111111111111111111111111111111111";
+    await providers.fetchProvider(api.providerMetaFor("ethereum"), [ethereum], { tokens: false });
+    assertEqual(requests.length, 2, "one balance batch plus the pre-existing nonce batch");
+    assert(
+      requests[0].body.every((item) => item.method !== "eth_call"),
+      "a native-only EVM read has no balanceOf call in the batch"
+    );
+
+    requests.length = 0;
+    await providers.fetchProvider(api.providerMetaFor("solana"), ["solAddr"], { tokens: false });
+    assertEqual(requests.length, 1, "a native-only Solana read makes no token batch");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-spans: the directory row renders the shared token spans", async () => {
+  /* Source-level pin: the row builder has no DOM in Node, so the call site and
+   * the guard shape are pinned here (the same approach as wallet-swap-test).
+   * Flipping `===` to `!==` in the guard skips the render, and the mutation
+   * test in CI must fail on it. */
+  const source = await readFile(scriptPath, "utf8");
+  const row = functionBody(source, "balanceLine");
+  assert(row, "balanceLine must exist");
+  assert(
+    /appendTokenSpans\(line,\s*value\)/.test(row),
+    "balanceLine must render the stablecoin spans for the row"
+  );
+  const guard = functionBody(source, "appendTokenSpans");
+  assert(guard, "appendTokenSpans must exist");
+  assert(
+    /typeof\s+cacheApi\.appendTokenSpans\s*===\s*['"]function['"]/.test(guard),
+    "the row renderer must call appendTokenSpans when the shared renderer exists"
+  );
+});
+
 let failed = 0;
 for (const { name, fn } of tests) {
   try {

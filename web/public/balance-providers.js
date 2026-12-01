@@ -102,7 +102,7 @@
   /* One JSON-RPC batch for the balances and the stablecoin `balanceOf` reads
    * (one eth_call per token per address, so a token read adds no HTTP
    * request), plus a best-effort second batch for the nonces. */
-  async function evmProvider(meta, addresses) {
+  async function evmProvider(meta, addresses, options) {
     var values = {};
     var errors = {};
     var entry = providers().first(meta.chain);
@@ -110,7 +110,9 @@
     var rpc = entry.url;
     var unique = uniqueAddresses(addresses);
     if (!unique.length) return { values: values, errors: errors };
-    var tokens = tokensForChain(meta.chain);
+    /* A consumer that only reads the native balance (the wallet asset table)
+     * opts out: the stablecoin reads must never delay or fail that value. */
+    var tokens = options && options.tokens === false ? [] : tokensForChain(meta.chain);
     var codec = cacheApi();
     var payload = unique.map(function (address, index) {
       return { jsonrpc: '2.0', id: index + 1, method: 'eth_getBalance', params: [address, 'latest'] };
@@ -314,7 +316,7 @@
     return results;
   }
 
-  async function solanaProvider(addresses) {
+  async function solanaProvider(addresses, options) {
     var values = {};
     var unique = uniqueAddresses(addresses);
     if (!unique.length) return { values: values, errors: {} };
@@ -343,7 +345,7 @@
     unique.forEach(function (address, index) {
       values[address] = { balance: amounts[index] || '0' };
     });
-    var tokens = tokensForChain('solana');
+    var tokens = options && options.tokens === false ? [] : tokensForChain('solana');
     if (tokens.length && cacheApi()) {
       var tokenResults = await solanaTokenReads(urls, unique, tokens);
       unique.forEach(function (address) {
@@ -809,9 +811,9 @@
   var FETCHERS = {
     'blockchain.info': function (meta, addresses) { return btcProvider(addresses); },
     'evm': evmProvider,
-    'solana': function (meta, addresses) { return solanaProvider(addresses); },
+    'solana': function (meta, addresses, options) { return solanaProvider(addresses, options); },
     'sui': function (meta, addresses) { return perAddressProvider(addresses, suiBalance); },
-    'tronscan': function (meta, addresses) {
+    'tronscan': function (meta, addresses, options) {
       if (addresses.length > TRON_BATCH_THRESHOLD) {
         /* The coordinator batch route answers native balances only (no
          * contract argument), so a large page stays native-only: adding the
@@ -820,7 +822,10 @@
           return batch || perAddressProvider(addresses, tronBalance);
         });
       }
-      return perAddressProvider(addresses, tronBalanceWithTokens);
+      return perAddressProvider(
+        addresses,
+        options && options.tokens === false ? tronBalance : tronBalanceWithTokens
+      );
     },
     'xrpscan': function (meta, addresses) { return perAddressProvider(addresses, xrpBalance); },
     'toncenter': function (meta, addresses) { return perAddressProvider(addresses, tonCenterBalance); },
@@ -864,11 +869,13 @@
     return null;
   }
 
-  function fetchProvider(meta, addresses) {
+  /* `options.tokens === false` keeps a native-only read (the wallet asset
+   * table) free of the stablecoin calls; every other consumer keeps them. */
+  function fetchProvider(meta, addresses, options) {
     if (!meta || !supportsProvider(meta.provider)) {
       return Promise.resolve({ values: {}, errors: {} });
     }
-    return FETCHERS[meta.provider](meta, addresses || []);
+    return FETCHERS[meta.provider](meta, addresses || [], options || {});
   }
 
   return {

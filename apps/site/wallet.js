@@ -2447,7 +2447,10 @@
     }
     var meta = providerApi.metaFor(chain);
     if (!meta) throw new Error('no public balance provider for ' + chainLabel(chain));
-    var result = await providerApi.fetchProvider(meta, addresses);
+    /* The top-assets table owns its stablecoin rows (a separate read below);
+     * this native read opts out so a token call can never delay or fail the
+     * native balance and the portfolio summary. */
+    var result = await providerApi.fetchProvider(meta, addresses, { tokens: false });
     var total = 0n;
     var loaded = 0;
     var firstError = '';
