@@ -5,6 +5,9 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const cache = require("./balance-cache.js");
+// amount.js attaches `RotorAmount` to globalThis; appendTokenSpans formats
+// through it, exactly as the pages do.
+require("./amount.js");
 
 let failed = 0;
 function test(name, fn) {
@@ -25,6 +28,43 @@ function test(name, fn) {
 }
 
 const NOW = 1700000000000;
+
+/* Minimal DOM and line stubs: appendTokenSpans only needs createElement and
+ * appendChild, so the real browser renderer can be exercised under Node. */
+function tokenLine() {
+  return {
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+  };
+}
+
+function withDocumentStub(fn) {
+  const previous = globalThis.document;
+  globalThis.document = {
+    createElement(tagName) {
+      return {
+        tagName,
+        className: "",
+        textContent: "",
+        title: "",
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+      };
+    },
+  };
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
 
 const tests = [
   test("cache key includes provider, chain and address", () => {
@@ -475,6 +515,54 @@ const tests = [
     };
     assert.deepEqual(cache.positiveTokens(value).map((token) => token.symbol), ["USDT"]);
     assert.deepEqual(cache.positiveTokens({}), []);
+  }),
+
+  test("appendTokenSpans prints a funded stablecoin as one span", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [{ symbol: "USDT", amount: "12500000", decimals: 6 }],
+      });
+      assert.equal(line.children.length, 1);
+      assert.equal(line.children[0].className, "bal token has-balance");
+      assert.equal(line.children[0].textContent, "12.5 USDT");
+    });
+  }),
+
+  test("appendTokenSpans prints nothing for a zero amount", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [
+          { symbol: "USDC", amount: "0", decimals: 6 },
+          { symbol: "USDT", amount: null, decimals: 6 },
+        ],
+      });
+      assert.equal(line.children.length, 0);
+    });
+  }),
+
+  test("appendTokenSpans names a failed token read", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [{ symbol: "DAI", error: "unexpected response", decimals: 18 }],
+      });
+      assert.equal(line.children.length, 1);
+      assert.equal(line.children[0].className, "token err");
+      assert.equal(line.children[0].textContent, "DAI unavailable");
+      assert.equal(line.children[0].title, "unexpected response");
+    });
+  }),
+
+  test("appendTokenSpans tolerates null and malformed token amounts", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [null, { symbol: "USDT", amount: "junk", decimals: 6 }],
+      });
+      assert.equal(line.children.length, 0);
+    });
   }),
 ];
 
