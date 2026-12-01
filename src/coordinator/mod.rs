@@ -7349,6 +7349,118 @@ mod tests {
         assert_eq!(relay_chain_family("no-such-chain"), Err("unknown chain"));
     }
 
+    type SeenRequests = Arc<Mutex<Vec<(String, String)>>>;
+
+    /// Tiny provider that serves a queued `(status, body)` per request and
+    /// records the request method and path.
+    fn mock_provider(responses: Vec<(u16, String)>) -> (String, SeenRequests) {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+        let addr = listener.local_addr().expect("mock provider address");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 8192];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let line = text.lines().next().unwrap_or("");
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                seen_thread.lock().unwrap().push((method, path));
+                let (status, body) = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or((500, "{}".to_string()));
+                let reason = match status {
+                    200 => "OK",
+                    300 => "Multiple Choices",
+                    _ => "Error",
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    #[test]
+    fn tronscan_get_uses_get_and_accepts_only_2xx() {
+        let (base, seen) = mock_provider(vec![
+            (200, r#"{"ok":true}"#.to_string()),
+            (300, r#"{"ok":false}"#.to_string()),
+        ]);
+        let url = format!("{base}/v1/tron/account?address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t");
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::default());
+
+        let value = tronscan_get(&agent, &[], &url, &limiter).expect("200 is a success");
+        assert_eq!(value, json!({ "ok": true }), "the real body must be parsed");
+
+        let error = tronscan_get(&agent, &[], &url, &limiter).expect_err("300 is not 2xx");
+        assert_eq!(error, TronFetchError::Rejected);
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        for (method, path) in seen {
+            assert_eq!(method, "GET");
+            assert_eq!(
+                path, "/v1/tron/account?address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                "the provider URL must keep every segment and have no double slash"
+            );
+        }
+    }
+
+    #[test]
+    fn tron_lookup_builds_provider_paths_without_losing_segments() {
+        let address = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+        let (base, seen) = mock_provider(vec![
+            (200, json!({ "balance": 123456 }).to_string()),
+            (
+                200,
+                json!({
+                    "rangeTotal": 7,
+                    "data": [{ "timestamp": 1700000000000u64 }],
+                })
+                .to_string(),
+            ),
+        ]);
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::default());
+        let proxy = EdgeProxy {
+            base: base.clone(),
+            secret: None,
+        };
+
+        let value =
+            tron_lookup_uncached(Some(&proxy), &agent, "", address, &limiter).expect("edge lookup");
+        assert_eq!(value["balance_sun"], "123456");
+        assert_eq!(value["tx_count"], 7);
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "GET".to_string(),
+                    format!("/v1/tron/account?address={address}")
+                ),
+                (
+                    "GET".to_string(),
+                    format!("/v1/tron/transactions?address={address}&limit=1")
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn browser_client_assets_are_served() {
         let (body, content_type) = static_asset("/run").expect("/run is embedded");
