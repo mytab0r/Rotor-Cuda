@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.12.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.11.0...v2.12.0) (2026-12-01)
+
+
+### Features
+
+* **wallet:** sweep a key to one address (ROT-585) ([#592](https://github.com/mytab0r/Rotor-Cuda/issues/592)) ([bd74344](https://github.com/mytab0r/Rotor-Cuda/commit/bd74344fbb6cc6e6b731cd76b64d10623dbb2915)), closes [#585](https://github.com/mytab0r/Rotor-Cuda/issues/585)
+
 ## [2.11.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.10.1...v2.11.0) (2026-12-01)
 
 
