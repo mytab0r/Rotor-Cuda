@@ -2447,7 +2447,7 @@ details.key-help > summary:focus-visible { outline: 2px solid var(--signal); out
   flex-basis: 100%;
   min-width: 0;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   gap: 2px var(--space-2);
   color: var(--muted);
