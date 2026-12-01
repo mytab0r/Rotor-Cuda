@@ -177,7 +177,10 @@ needs both ends of the bar.
 
 The sync creates a missing milestone over REST, assigns every synced issue and
 matches **epic first, then area**. The epic mapping wins, so every issue of one
-OpenSpec change shares the epic's milestone. The board gate fails when one
+OpenSpec change shares the epic's milestone. An epic whose tasks span areas
+(site, docs, coordinator) must be listed under one milestone explicitly: with
+no epic entry every issue follows its own area and the board gate fails the
+change for spanning milestones. The board gate fails when one
 change spans milestones, and when a milestone title is not in this file. Never
 copy a milestone title into another script.
 
@@ -185,7 +188,7 @@ Release plan:
 
 | Milestone | Epics | Target (planning default) |
 |---|---|---|
-| Wallet: signing, history and portfolio | cabinet-wallet, product-strategy, send-wif-keys, site-wallet-studio, tx-sign-broadcast, wallet-account-link, wallet-history, wallet-mainnet-signing, wallet-portfolio, wallet-seed-phrase, wallet-top-assets-wif, walletconnect-deeplinks | 2027-03-31 |
+| Wallet: signing, history and portfolio | cabinet-wallet, product-strategy, send-wif-keys, site-wallet-studio, solana-token-accounts, stablecoin-balances, tx-sign-broadcast, wallet-account-link, wallet-history, wallet-mainnet-signing, wallet-portfolio, wallet-seed-phrase, wallet-swap, wallet-sweep, wallet-top-assets-wif, walletconnect-deeplinks | 2027-03-31 |
 | Desktop and coordinator parity | key-leak-monitor, rust-desktop-all-chains | 2027-03-31 |
 | Astro frontend cutover | admin-cabinet, donor-copy-parity, frontend-platform, seo-strategy, site-parity-audit | 2026-12-31 |
 | Product split: site, desktop and wallet | product-split | 2027-03-31 |

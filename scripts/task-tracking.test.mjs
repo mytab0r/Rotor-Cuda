@@ -928,6 +928,24 @@ test("every epic in data/milestones.json belongs to exactly one milestone", () =
   );
 });
 
+test("the docs release-plan table matches data/milestones.json", () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const milestones = JSON.parse(
+    fs.readFileSync(path.join(root, "data", "milestones.json"), "utf8"),
+  );
+  const doc = fs.readFileSync(path.join(root, "docs", "process", "task-tracking.md"), "utf8");
+  for (const milestone of milestones) {
+    const row = doc.split(/\r?\n/).find((line) => line.startsWith(`| ${milestone.title} | `));
+    assert.ok(row, `no release-plan row for "${milestone.title}" in docs/process/task-tracking.md`);
+    const epics = row.split("|")[2].split(",").map((epic) => epic.trim());
+    assert.deepEqual(
+      epics,
+      milestone.match?.epics ?? [],
+      `the release-plan row for "${milestone.title}" is stale`,
+    );
+  }
+});
+
 test("priority and severity defaults, inheritance and explicit declarations", () => {
   assert.equal(priorityFor({ issue: { title: "epic" }, isEpic: true }), "P1");
   assert.equal(
