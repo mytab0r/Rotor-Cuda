@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.3](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.2...v2.8.3) (2026-11-30)
+
+
+### Miscellaneous Chores
+
+* **ci:** record a reviewed, expiring RustSec ignore ([#567](https://github.com/mytab0r/Rotor-Cuda/issues/567)) ([117e1b5](https://github.com/mytab0r/Rotor-Cuda/commit/117e1b5b93a16c62c6b63455d80986d21c4ff259))
+
 ## [2.8.2](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.1...v2.8.2) (2026-11-30)
 
 
