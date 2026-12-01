@@ -124,6 +124,8 @@ const WALLET_SIGN_JS: &str = include_str!("../../apps/site/wallet-sign.js");
 const WALLET_EVM_JS: &str = include_str!("../../apps/site/wallet-evm.js");
 const WALLET_TRON_JS: &str = include_str!("../../apps/site/wallet-tron.js");
 const WALLET_SWAP_JS: &str = include_str!("../../apps/site/wallet-swap.js");
+const WALLET_SWEEP_JS: &str = include_str!("../../apps/site/wallet-sweep.js");
+const WALLET_SWEEP_RUN_JS: &str = include_str!("../../apps/site/wallet-sweep-run.js");
 const WALLET_BTC_JS: &str = include_str!("../../apps/site/wallet-btc.js");
 const WALLET_HISTORY_JS: &str = include_str!("../../apps/site/wallet-history.js");
 const WALLET_SECURITY_JS: &str = include_str!("../../apps/site/wallet-security.js");
@@ -163,6 +165,10 @@ const TRONSCAN_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const TRON_BATCH_MAX: usize = 60;
 /// Most transactions one `/api/v1/chain/tron/transactions` answer carries.
 const TRON_TX_LIST_LIMIT: usize = 50;
+/// Largest signed-transaction body the relay buffers.
+const RELAY_MAX_BODY_BYTES: usize = 200 * 1024;
+/// Largest provider answer the relay buffers before giving up.
+const RELAY_PROVIDER_MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// Optional Cloudflare Worker in front of provider APIs. When set, TRON
 /// lookups go through the worker instead of contacting TronScan directly, so
@@ -393,6 +399,15 @@ struct App {
     tronscan_agent: ureq::Agent,
     tron_limiter: Arc<tron_cache::Limiter>,
     tron_cache: Arc<tron_cache::Cache>,
+    /// Optional relay provider overrides. Empty/`None` uses the SSOT provider
+    /// list for the requested chain. Set at startup for local integration
+    /// tests and dedicated relay deployments; a request can never pick the URL.
+    relay_evm_urls: Vec<String>,
+    relay_tron_url: Option<String>,
+    /// Dedicated in-flight gate for the relay. A saturated TronScan gate must
+    /// not turn an EVM relay into a 502, and relay traffic must not starve the
+    /// public TRON lookups.
+    relay_limiter: Arc<tron_cache::Limiter>,
     /// Paid-download orders, when `ORDERS_CONFIG` is set. `None` keeps the
     /// order routes answering `503` on coordinator-only servers and tests.
     orders: Option<Arc<orders::Orders>>,
@@ -683,6 +698,56 @@ fn spawn_inner(
     options: ServerOptions,
     monitor: Option<Arc<crate::monitor::store::MonitorStore>>,
 ) -> Result<ServerHandle, String> {
+    spawn_inner_with_relay(
+        bind,
+        state_path,
+        token,
+        clients,
+        options,
+        monitor,
+        RelayOverrides::default(),
+    )
+}
+
+/// Provider bases for the public relay route. `None` means "use the SSOT
+/// provider list for the chain"; the values are fixed at startup and never
+/// come from a request.
+#[derive(Clone, Debug, Default)]
+struct RelayOverrides {
+    evm_urls: Vec<String>,
+    tron_url: Option<String>,
+}
+
+/// Test/deployment hook for the relay provider bases. Production callers use
+/// [`spawn`] / [`spawn_with_options`], which read the SSOT list.
+#[doc(hidden)]
+pub fn spawn_with_relay_overrides(
+    bind: &str,
+    state_path: &Path,
+    token: String,
+    evm_urls: Vec<String>,
+    tron_url: Option<String>,
+) -> Result<ServerHandle, String> {
+    spawn_inner_with_relay(
+        bind,
+        state_path,
+        token,
+        Clients::default(),
+        ServerOptions::default(),
+        None,
+        RelayOverrides { evm_urls, tron_url },
+    )
+}
+
+fn spawn_inner_with_relay(
+    bind: &str,
+    state_path: &Path,
+    token: String,
+    clients: Clients,
+    options: ServerOptions,
+    monitor: Option<Arc<crate::monitor::store::MonitorStore>>,
+    relay: RelayOverrides,
+) -> Result<ServerHandle, String> {
     if token.is_empty() {
         return Err("the coordinator token must not be empty".to_string());
     }
@@ -752,6 +817,9 @@ fn spawn_inner(
         tronscan_agent: tronscan_agent(),
         tron_limiter: Arc::new(tron_cache::Limiter::default()),
         tron_cache: Arc::new(tron_cache::Cache::default()),
+        relay_evm_urls: relay.evm_urls,
+        relay_tron_url: relay.tron_url,
+        relay_limiter: Arc::new(tron_cache::Limiter::default()),
         orders,
         telegram: Arc::new(crate::monitor::notify::TelegramConfig::from_env()),
         admin_auth,
@@ -828,6 +896,7 @@ fn capacity_rejection_status(path: &str, authorized: bool) -> u16 {
         || path == "/api/v1/chain/tron/address"
         || path == "/api/v1/chain/tron/addresses"
         || path == "/api/v1/chain/tron/transactions"
+        || path.starts_with("/api/v1/relay/")
         || path == "/api/v1/orders"
         || path.starts_with("/api/v1/orders/")
         || path.starts_with("/api/v1/admin/orders/")
@@ -1030,6 +1099,16 @@ fn handle(app: Arc<App>, request: Request) {
     if path == "/api/v1/chain/tron/transactions" {
         if method == Method::Get {
             return tron_transactions(&app, request, query);
+        }
+        return respond_json(request, 405, &json!({ "error": "method not allowed" }));
+    }
+
+    // Public relay for already-signed transactions: the key and the signing
+    // step stay in the browser, the coordinator only forwards bytes. The
+    // chain is checked against the SSOT tables before any provider is called.
+    if let Some(slug) = path.strip_prefix("/api/v1/relay/") {
+        if method == Method::Post {
+            return relay_signed_transaction(&app, request, slug);
         }
         return respond_json(request, 405, &json!({ "error": "method not allowed" }));
     }
@@ -2041,6 +2120,14 @@ fn static_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         )),
         "/wallet-swap.js" => Some((
             WALLET_SWAP_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/wallet-sweep.js" => Some((
+            WALLET_SWEEP_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/wallet-sweep-run.js" => Some((
+            WALLET_SWEEP_RUN_JS.as_bytes(),
             "application/javascript; charset=utf-8",
         )),
         "/wallet-btc.js" => Some((
@@ -5779,6 +5866,229 @@ fn valid_tron_address(address: &str) -> bool {
         && address.bytes().all(|byte| ALPHABET.contains(&byte))
 }
 
+#[derive(Deserialize)]
+struct RelayRequest {
+    raw: String,
+}
+
+/// `POST /api/v1/relay/<chain>` with `{"raw": "0x..."}`, where `<chain>` is a
+/// slug from `data/chains.json` and the family is EVM or TRON.
+///
+/// The route is public and signs nothing: it forwards already-signed bytes to
+/// the SSOT provider and returns the provider's answer. The raw body is never
+/// logged and never echoed in a coordinator error.
+fn relay_signed_transaction(app: &App, mut request: Request, slug: &str) {
+    let ip = client_ip(&request, app.trust_proxy);
+    if !app.rate.allow(&format!("public-relay:{ip}")) {
+        return respond_rate_limited(request);
+    }
+    let family = match relay_chain_family(slug) {
+        Ok(family) => family,
+        Err(message) => return respond_json(request, 400, &json!({ "error": message })),
+    };
+    let body = match read_body_limit(&mut request, RELAY_MAX_BODY_BYTES) {
+        Ok(body) => body,
+        Err(BodyError::TooLarge) => {
+            return respond_json(
+                request,
+                413,
+                &json!({ "error": "request body exceeds 200 KB" }),
+            );
+        }
+        Err(BodyError::Io(message)) => {
+            return respond_json(request, 400, &json!({ "error": message }));
+        }
+    };
+    let payload: RelayRequest = match serde_json::from_str(&body) {
+        Ok(payload) => payload,
+        Err(_) => return respond_json(request, 400, &json!({ "error": "invalid JSON body" })),
+    };
+    let Some(digits) = relay_raw_digits(&payload.raw) else {
+        return respond_json(request, 400, &json!({ "error": "invalid raw transaction" }));
+    };
+    match family {
+        "evm" => relay_evm(app, request, slug, digits),
+        "tron" => relay_tron(app, request, slug, digits),
+        _ => respond_json(request, 400, &json!({ "error": "unsupported chain" })),
+    }
+}
+
+/// Resolve an SSOT slug to the family the relay understands. A slug missing
+/// from `data/chains.json` is `unknown chain`; a known non-EVM/TRON chain is
+/// `unsupported chain`.
+fn relay_chain_family(slug: &str) -> Result<&'static str, &'static str> {
+    let family = rotor_core::generated::chains::CHAIN_FAMILIES
+        .iter()
+        .find(|(id, _)| *id == slug)
+        .map(|(_, family)| *family)
+        .ok_or("unknown chain")?;
+    match family {
+        "evm" | "tron" => Ok(family),
+        _ => Err("unsupported chain"),
+    }
+}
+
+/// SSOT providers for a chain, in declaration order. An empty slice means the
+/// chain has no configured endpoint and the relay answers `501`.
+fn relay_providers(slug: &str) -> &'static [(&'static str, &'static str, &'static str)] {
+    rotor_core::generated::chains::PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == slug)
+        .map(|(_, providers)| *providers)
+        .unwrap_or(&[])
+}
+
+/// Accept both `0x...` and bare hex; trim the prefix and require hex digits.
+/// The returned slice borrows the request string so the bytes are never copied
+/// into a log line.
+fn relay_raw_digits(raw: &str) -> Option<&str> {
+    let digits = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .unwrap_or(raw);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(digits)
+}
+
+/// Forward an EVM signed transaction through `eth_sendRawTransaction`.
+///
+/// A signed transaction may already be in the mempool after the first attempt,
+/// so the same bytes are forwarded to another provider only on a transport or
+/// HTTP failure with no JSON-RPC answer. A JSON-RPC error (`already known`,
+/// `nonce too low`, revert, ...) is the provider's final verdict: it is
+/// returned verbatim and never re-broadcast.
+fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eth_sendRawTransaction",
+        "params": [format!("0x{digits}")],
+    })
+    .to_string();
+    let urls: Vec<String> = if app.relay_evm_urls.is_empty() {
+        relay_providers(slug)
+            .iter()
+            .map(|(_, url, _)| (*url).to_string())
+            .collect()
+    } else {
+        app.relay_evm_urls.clone()
+    };
+    if urls.is_empty() {
+        return respond_json(request, 501, &json!({ "error": "no provider" }));
+    }
+    let mut last = None;
+    for url in urls {
+        let reply = provider_http(
+            &app.tronscan_agent,
+            &app.relay_limiter,
+            "POST",
+            &url,
+            &[("Accept", "application/json")],
+            Some(&payload),
+            RELAY_PROVIDER_MAX_BODY_BYTES,
+        );
+        match reply {
+            Ok(reply) if rpc_reply_accepted(&reply) => {
+                return respond_provider_verbatim(request, 200, &reply.body);
+            }
+            Ok(reply) if rpc_reply_is_final_error(&reply) => {
+                return respond_provider_verbatim(request, 502, &reply.body);
+            }
+            Ok(reply) => last = Some(reply),
+            Err(_) => continue,
+        }
+    }
+    match last {
+        Some(reply) => respond_provider_verbatim(request, 502, &reply.body),
+        None => respond_json(request, 502, &json!({ "error": "provider unreachable" })),
+    }
+}
+
+/// Forward a TRON signed transaction through `wallet/broadcasthex` on the
+/// chain's first SSOT provider (TronGrid on mainnet, Nile on the testnet).
+/// Exactly one broadcast is attempted: any error, transport or provider, is
+/// final because the transaction may already be on the network.
+fn relay_tron(app: &App, request: Request, slug: &str, digits: &str) {
+    let base = match app.relay_tron_url.as_deref() {
+        Some(url) => url.to_string(),
+        None => match relay_providers(slug).first() {
+            Some((_, url, _)) => (*url).to_string(),
+            None => return respond_json(request, 501, &json!({ "error": "no provider" })),
+        },
+    };
+    let url = format!("{}/wallet/broadcasthex", base.trim_end_matches('/'));
+    let payload = json!({ "transaction": digits }).to_string();
+    match provider_http(
+        &app.tronscan_agent,
+        &app.relay_limiter,
+        "POST",
+        &url,
+        &[("Accept", "application/json")],
+        Some(&payload),
+        RELAY_PROVIDER_MAX_BODY_BYTES,
+    ) {
+        Ok(reply) if tron_reply_accepted(&reply) => {
+            respond_provider_verbatim(request, 200, &reply.body)
+        }
+        Ok(reply) => respond_provider_verbatim(request, 502, &reply.body),
+        Err(_) => respond_json(request, 502, &json!({ "error": "provider unreachable" })),
+    }
+}
+
+/// A JSON-RPC answer is an acceptance only when it is 2xx, parsed as JSON,
+/// carries a result and no error object.
+fn rpc_reply_accepted(reply: &ProviderReply) -> bool {
+    if !(200..300).contains(&reply.status) {
+        return false;
+    }
+    serde_json::from_str::<Value>(&reply.body)
+        .map(|value| value.get("error").is_none() && value.get("result").is_some())
+        .unwrap_or(false)
+}
+
+/// A provider's JSON-RPC error is final: the node saw the signed bytes and
+/// answered (`already known`, `nonce too low`, revert, ...). Re-sending them to
+/// another provider could double-broadcast, so the caller must stop here.
+///
+/// An HTTP error without a JSON-RPC body (502 from a gateway, an HTML page) is
+/// not final and may be retried on the next provider.
+fn rpc_reply_is_final_error(reply: &ProviderReply) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(&reply.body) else {
+        return false;
+    };
+    let has_error = value.get("error").is_some_and(|error| !error.is_null());
+    has_error && (value.get("jsonrpc").is_some() || (200..300).contains(&reply.status))
+}
+
+/// TronGrid accepts a broadcast with `{"result": true}`; anything else is a
+/// rejection, even when the HTTP status is 200.
+fn tron_reply_accepted(reply: &ProviderReply) -> bool {
+    (200..300).contains(&reply.status)
+        && serde_json::from_str::<Value>(&reply.body)
+            .ok()
+            .and_then(|value| value.get("result").and_then(Value::as_bool))
+            == Some(true)
+}
+
+/// Relay the provider's JSON body as-is. A non-JSON upstream body is not
+/// echoed (it could be an HTML error page); the client sees a clean 502.
+fn respond_provider_verbatim(request: Request, status: u16, body: &str) {
+    if serde_json::from_str::<Value>(body).is_err() {
+        return respond_json(
+            request,
+            status,
+            &json!({ "error": "provider rejected the transaction" }),
+        );
+    }
+    let response = Response::from_string(body.to_string())
+        .with_status_code(StatusCode(status))
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"));
+    respond_hidden(request, response);
+}
+
 /// DNS order from this host often puts AAAA first. A container without an
 /// IPv6 route then fails the connect before the A record is tried, which
 /// surfaced as "provider unreachable" for every TronScan call. Try IPv4
@@ -5830,6 +6140,70 @@ enum TronFetchError {
 /// (250 ms, then 750 ms, both jittered). `headers` carries either the TronScan
 /// key or the edge secret, never both. Errors never contain a key, a secret or
 /// the request headers.
+struct ProviderReply {
+    status: u16,
+    body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderHttpError {
+    Busy,
+    Transport,
+    Body,
+}
+
+/// One upstream HTTP call through the shared in-flight limiter. Both the
+/// TronScan lookups and the relay's EVM/TRON broadcasts use this path, so the
+/// coordinator keeps one provider client and one concurrency gate.
+///
+/// A non-2xx answer is returned as [`ProviderReply`] (its body is the
+/// provider's error), while transport and body failures are errors. The slot
+/// is released before the body is parsed.
+fn provider_http(
+    agent: &ureq::Agent,
+    limiter: &Arc<tron_cache::Limiter>,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    max_body: usize,
+) -> Result<ProviderReply, ProviderHttpError> {
+    let Some(slot) = limiter.acquire() else {
+        return Err(ProviderHttpError::Busy);
+    };
+    let mut request = match method {
+        "GET" => agent.get(url),
+        _ => agent.post(url),
+    };
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    let outcome = match body {
+        Some(payload) => request
+            .set("Content-Type", "application/json")
+            .send_string(payload),
+        None => request.call(),
+    };
+    let (status, response) = match outcome {
+        Ok(response) => (response.status(), response),
+        Err(ureq::Error::Status(status, response)) => (status, response),
+        Err(ureq::Error::Transport(_)) => {
+            drop(slot);
+            return Err(ProviderHttpError::Transport);
+        }
+    };
+    let mut text = String::new();
+    let read = response
+        .into_reader()
+        .take(max_body as u64 + 1)
+        .read_to_string(&mut text);
+    drop(slot);
+    if read.is_err() || text.len() > max_body {
+        return Err(ProviderHttpError::Body);
+    }
+    Ok(ProviderReply { status, body: text })
+}
+
 fn tronscan_get(
     agent: &ureq::Agent,
     headers: &[(&str, &str)],
@@ -5838,38 +6212,24 @@ fn tronscan_get(
 ) -> Result<serde_json::Value, TronFetchError> {
     let mut attempt = 0;
     loop {
-        let Some(slot) = limiter.acquire() else {
-            return Err(TronFetchError::Busy);
+        let reply = match provider_http(
+            agent,
+            limiter,
+            "GET",
+            url,
+            headers,
+            None,
+            TRONSCAN_MAX_BODY_BYTES,
+        ) {
+            Ok(reply) => reply,
+            Err(ProviderHttpError::Busy) => return Err(TronFetchError::Busy),
+            Err(ProviderHttpError::Transport) => return Err(TronFetchError::Transport),
+            Err(ProviderHttpError::Body) => return Err(TronFetchError::Body),
         };
-        let mut request = agent.get(url);
-        for (name, value) in headers {
-            request = request.set(name, value);
+        if (200..300).contains(&reply.status) {
+            return serde_json::from_str(&reply.body).map_err(|_| TronFetchError::Body);
         }
-        let status = match request.call() {
-            Ok(response) => {
-                let mut body = String::new();
-                let read = response
-                    .into_reader()
-                    .take(TRONSCAN_MAX_BODY_BYTES as u64 + 1)
-                    .read_to_string(&mut body);
-                drop(slot);
-                if read.is_err() {
-                    return Err(TronFetchError::Body);
-                }
-                if body.len() > TRONSCAN_MAX_BODY_BYTES {
-                    return Err(TronFetchError::Body);
-                }
-                return serde_json::from_str(&body).map_err(|_| TronFetchError::Body);
-            }
-            Err(ureq::Error::Status(status, _)) => {
-                drop(slot);
-                status
-            }
-            Err(ureq::Error::Transport(_)) => {
-                drop(slot);
-                return Err(TronFetchError::Transport);
-            }
-        };
+        let status = reply.status;
         if matches!(status, 429 | 500..=599) && attempt < tron_cache::MAX_RETRIES {
             thread::sleep(tron_cache::retry_delay(attempt));
             attempt += 1;
@@ -6686,19 +7046,22 @@ pub(crate) enum BodyError {
 }
 
 pub(crate) fn read_body(request: &mut Request) -> Result<String, BodyError> {
-    if request
-        .body_length()
-        .is_some_and(|length| length > MAX_BODY_BYTES)
-    {
+    read_body_limit(request, MAX_BODY_BYTES)
+}
+
+/// Read a request body with an explicit cap. The relay uses a smaller limit
+/// than the generic command API; the error still maps to `413`.
+fn read_body_limit(request: &mut Request, limit: usize) -> Result<String, BodyError> {
+    if request.body_length().is_some_and(|length| length > limit) {
         return Err(BodyError::TooLarge);
     }
     let mut body = String::new();
     request
         .as_reader()
-        .take(MAX_BODY_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_string(&mut body)
         .map_err(|err| BodyError::Io(format!("cannot read request body: {err}")))?;
-    if body.len() > MAX_BODY_BYTES {
+    if body.len() > limit {
         return Err(BodyError::TooLarge);
     }
     Ok(body)
@@ -6904,7 +7267,198 @@ mod tests {
             capacity_rejection_status("/api/v1/workers/public", false),
             503
         );
+        // Every public family keeps 503 for an anonymous caller: the auth
+        // branch must never win over the public branch in the OR chain.
+        for public in [
+            "/api/v1/orders",
+            "/api/v1/orders/abc",
+            "/api/v1/admin/orders/abc",
+            "/api/v1/admin/payments/reconcile",
+            "/api/v1/wallets",
+            "/api/v1/wallets/ethereum",
+            "/api/v1/relay/ethereum",
+            "/api/v1/chain/tron/address",
+            "/api/v1/chain/tron/addresses",
+            "/api/v1/chain/tron/transactions",
+            analytics::COLLECT_PATH,
+        ] {
+            assert_eq!(
+                capacity_rejection_status(public, false),
+                503,
+                "{public} is public and must not answer 401 under capacity"
+            );
+            assert_eq!(capacity_rejection_status(public, true), 503, "{public}");
+        }
+        // A protected API path still distinguishes anonymous from authorized.
+        assert_eq!(capacity_rejection_status("/api/v1/status", false), 401);
+        assert_eq!(capacity_rejection_status("/api/v1/status", true), 503);
         assert_eq!(capacity_rejection_status("/", false), 503);
+    }
+
+    #[test]
+    fn relay_limiter_is_independent_of_the_tron_scan_gate() {
+        let path = temp_state("relay-limiter");
+        let handle = spawn("127.0.0.1:0", &path, "relay-limiter-token".to_string()).expect("spawn");
+        assert!(
+            !Arc::ptr_eq(&handle.app.tron_limiter, &handle.app.relay_limiter),
+            "the relay must own a limiter separate from the TronScan gate"
+        );
+        // Exhaust the TronScan gate; the relay bucket must still hand out a
+        // slot, so a busy TRON monitor cannot turn an EVM relay into a 502.
+        let held: Vec<_> = (0..tron_cache::MAX_IN_FLIGHT)
+            .map(|_| {
+                handle
+                    .app
+                    .tron_limiter
+                    .acquire()
+                    .expect("a free TronScan slot")
+            })
+            .collect();
+        let relay_slot = handle
+            .app
+            .relay_limiter
+            .acquire()
+            .expect("a free relay slot");
+        drop(relay_slot);
+        drop(held);
+        handle.shutdown();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn relay_providers_follow_the_ssot_registry() {
+        let ethereum = relay_providers("ethereum");
+        assert!(
+            !ethereum.is_empty(),
+            "ethereum must keep its SSOT providers"
+        );
+        let ssot = rotor_core::generated::chains::PROVIDERS
+            .iter()
+            .find(|(id, _)| *id == "ethereum")
+            .map(|(_, providers)| *providers)
+            .expect("ethereum in the generated provider table");
+        assert_eq!(ethereum, ssot, "relay must not replace the SSOT list");
+        assert_eq!(ethereum[0].0, "publicnode");
+
+        // A known non-EVM/TRON chain still has providers (Solana); the family
+        // gate, not an empty list, is what refuses it.
+        assert!(!relay_providers("solana").is_empty());
+        assert_eq!(relay_chain_family("solana"), Err("unsupported chain"));
+        // An unknown slug has neither.
+        assert!(relay_providers("no-such-chain").is_empty());
+        assert_eq!(relay_chain_family("no-such-chain"), Err("unknown chain"));
+    }
+
+    type SeenRequests = Arc<Mutex<Vec<(String, String)>>>;
+
+    /// Tiny provider that serves a queued `(status, body)` per request and
+    /// records the request method and path.
+    fn mock_provider(responses: Vec<(u16, String)>) -> (String, SeenRequests) {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock provider");
+        let addr = listener.local_addr().expect("mock provider address");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 8192];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let line = text.lines().next().unwrap_or("");
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                seen_thread.lock().unwrap().push((method, path));
+                let (status, body) = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or((500, "{}".to_string()));
+                let reason = match status {
+                    200 => "OK",
+                    300 => "Multiple Choices",
+                    _ => "Error",
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    #[test]
+    fn tronscan_get_uses_get_and_accepts_only_2xx() {
+        let (base, seen) = mock_provider(vec![
+            (200, r#"{"ok":true}"#.to_string()),
+            (300, r#"{"ok":false}"#.to_string()),
+        ]);
+        let url = format!("{base}/v1/tron/account?address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t");
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::default());
+
+        let value = tronscan_get(&agent, &[], &url, &limiter).expect("200 is a success");
+        assert_eq!(value, json!({ "ok": true }), "the real body must be parsed");
+
+        let error = tronscan_get(&agent, &[], &url, &limiter).expect_err("300 is not 2xx");
+        assert_eq!(error, TronFetchError::Rejected);
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        for (method, path) in seen {
+            assert_eq!(method, "GET");
+            assert_eq!(
+                path, "/v1/tron/account?address=TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                "the provider URL must keep every segment and have no double slash"
+            );
+        }
+    }
+
+    #[test]
+    fn tron_lookup_builds_provider_paths_without_losing_segments() {
+        let address = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+        let (base, seen) = mock_provider(vec![
+            (200, json!({ "balance": 123456 }).to_string()),
+            (
+                200,
+                json!({
+                    "rangeTotal": 7,
+                    "data": [{ "timestamp": 1700000000000u64 }],
+                })
+                .to_string(),
+            ),
+        ]);
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::default());
+        let proxy = EdgeProxy {
+            base: base.clone(),
+            secret: None,
+        };
+
+        let value =
+            tron_lookup_uncached(Some(&proxy), &agent, "", address, &limiter).expect("edge lookup");
+        assert_eq!(value["balance_sun"], "123456");
+        assert_eq!(value["tx_count"], 7);
+
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "GET".to_string(),
+                    format!("/v1/tron/account?address={address}")
+                ),
+                (
+                    "GET".to_string(),
+                    format!("/v1/tron/transactions?address={address}&limit=1")
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -9647,5 +10201,96 @@ mod tests {
         assert_eq!(inactive["balance_sun"], "0");
         assert_eq!(inactive["tx_count"], 0);
         assert!(inactive["last_tx_at"].is_null());
+    }
+
+    fn provider_reply(status: u16, body: &str) -> ProviderReply {
+        ProviderReply {
+            status,
+            body: body.to_string(),
+        }
+    }
+
+    /// Truth table for the relay's two predicates: each arm separates inputs
+    /// that a `&&`/`||` swap would otherwise treat alike.
+    #[test]
+    fn rpc_acceptance_and_finality_separate_every_branch() {
+        assert!(rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+        // Neither a result nor an error: not an acceptance.
+        assert!(!rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1}"#
+        )));
+        // A result beside an error: still a rejection.
+        assert!(!rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted","error":{"code":-32000}}"#
+        )));
+        assert!(!rpc_reply_accepted(&provider_reply(
+            500,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+
+        // Final with or without the `jsonrpc` marker, on a 2xx or an error status.
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#
+        )));
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"error":{"code":-32000,"message":"nonce too low"}}"#
+        )));
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            503,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy"}}"#
+        )));
+        // No error (or a null one): the next provider may be tried.
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"error":null}"#
+        )));
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            500,
+            "<html>upstream failure</html>"
+        )));
+    }
+
+    /// `tronscan_get` must issue a GET and parse the answer: a POST (or a
+    /// silent default) would leave every TRON lookup empty.
+    #[test]
+    fn tronscan_get_issues_a_get_and_parses_the_reply() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tronscan");
+        let addr = listener.local_addr().expect("mock tronscan address");
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 1024];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let (status, payload) = if head.starts_with("GET ") {
+                    ("200 OK", r#"{"balance":1393900000}"#)
+                } else {
+                    ("405 Method Not Allowed", r#"{"error":"method"}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let agent = ureq::AgentBuilder::new().build();
+        let limiter = Arc::new(tron_cache::Limiter::new(1, 1));
+        let value = tronscan_get(&agent, &[], &format!("http://{addr}/v1/accounts"), &limiter)
+            .expect("tronscan reply");
+        assert_eq!(value["balance"], 1_393_900_000i64);
     }
 }

@@ -40,7 +40,9 @@
   }
 
   function tokenEntry(token) {
-    return { symbol: token.symbol, decimals: token.decimals };
+    /* `address` lets a consumer bind a read to the exact contract. It is
+     * additive: every existing consumer still keys on symbol/decimals. */
+    return { symbol: token.symbol, decimals: token.decimals, address: token.address };
   }
 
   function uniqueAddresses(addresses) {

@@ -4401,6 +4401,11 @@ details > summary { min-height: 44px; }
 .wallet-field-error { margin: var(--space-2) 0; }
 .wallet-warnings { margin: var(--space-2) 0 0; padding-left: 18px; color: var(--state-err); font-size: var(--text-sm); }
 #wallet-send select { width: 100%; max-width: 100%; }
+#wallet-sweep-card select { width: 100%; max-width: 100%; }
+.wallet-sweep-chains { margin: 0; padding: 0; border: 0; min-width: 0; }
+.wallet-sweep-chains legend { padding: 0; color: var(--ink-3); font-size: var(--text-xs); font-weight: var(--weight-semibold); }
+#wallet-sweep-from, #wallet-sweep-result-note { overflow-wrap: anywhere; }
+#wallet-sweep-result-rows code { overflow-wrap: anywhere; }
 #wallet-send-from, #wallet-send-provider-note, #wallet-send-hash,
 #wallet-btc-from, #wallet-btc-provider-note, #wallet-btc-txid { overflow-wrap: anywhere; }
 @media (max-width: 560px) { .wallet-review { grid-template-columns: minmax(0, 1fr); gap: 2px; } .wallet-review dt { margin-top: var(--space-2); } }

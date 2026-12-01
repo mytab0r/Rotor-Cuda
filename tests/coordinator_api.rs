@@ -15,7 +15,7 @@ use rotor::coordinator::client::CoordinatorClient;
 use rotor::coordinator::orders::{Orders, OrdersConfig};
 use rotor::coordinator::{
     Clients, ServerOptions, spawn, spawn_with_clients, spawn_with_monitor_options,
-    spawn_with_options,
+    spawn_with_options, spawn_with_relay_overrides,
 };
 use rotor::monitor::store::MonitorStore;
 use rotor::scalar::Scalar;
@@ -92,6 +92,10 @@ fn raw_with_headers(
         payload.len()
     ));
     stream.write_all(request.as_bytes()).expect("write request");
+    read_response(&mut stream)
+}
+
+fn read_response(stream: &mut TcpStream) -> (u16, String, String) {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).expect("read response");
     let split = response
@@ -111,6 +115,22 @@ fn raw_with_headers(
         .and_then(|code| code.parse::<u16>().ok())
         .expect("status code");
     (status, head, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// A POST with no `Content-Length`: the body arrives in one chunk, so the
+/// relay's declared-length pre-check cannot run and the reader's own cap is
+/// the only guard.
+fn chunked_request(addr: SocketAddr, path: &str, body: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect to coordinator");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).expect("write request");
+    read_response(&mut stream)
 }
 
 /// Decode a chunked body. tiny_http frames any response at or above 32 KiB, so
@@ -1502,6 +1522,10 @@ fn public_pages_and_assets_are_served() {
                 "/wallet-swap.js",
                 "id=\"wallet-swap\"",
                 "id=\"wallet-swap-quote\"",
+                "/wallet-sweep.js",
+                "/wallet-sweep-run.js",
+                "id=\"wallet-sweep-card\"",
+                "id=\"wallet-sweep-plan\"",
                 "/theme.js",
             ],
         ),
@@ -1566,6 +1590,8 @@ fn public_pages_and_assets_are_served() {
         ("/wallet-btc.js", "RotorBtcSend"),
         ("/wallet-tron.js", "RotorTronWallet"),
         ("/wallet-swap.js", "RotorSwap"),
+        ("/wallet-sweep.js", "RotorSweep"),
+        ("/wallet-sweep-run.js", "RotorSweepRun"),
         ("/vanity-worker.js", "derive_report"),
     ] {
         let (status, headers, body) = raw(addr, "GET", path, None, None);
@@ -3936,4 +3962,883 @@ fn coordinator_modules_import_shared_crates_not_desktop_modules() {
             );
         }
     }
+}
+
+/// Minimal provider used by the relay tests. It records every request line
+/// and JSON body, and answers either an acceptance or a provider rejection
+/// depending on the `reject` flag.
+struct MockRelay {
+    base: String,
+    records: Arc<Mutex<Vec<(String, String)>>>,
+    reject: Arc<AtomicUsize>,
+    response_size: Arc<AtomicUsize>,
+    exact_response_size: Arc<AtomicUsize>,
+    http_error: Arc<AtomicUsize>,
+}
+
+impl MockRelay {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
+        let addr = listener.local_addr().expect("mock relay address");
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let reject = Arc::new(AtomicUsize::new(0));
+        let response_size = Arc::new(AtomicUsize::new(0));
+        let exact_response_size = Arc::new(AtomicUsize::new(0));
+        let http_error = Arc::new(AtomicUsize::new(0));
+        let records_thread = Arc::clone(&records);
+        let reject_thread = Arc::clone(&reject);
+        let response_size_thread = Arc::clone(&response_size);
+        let exact_response_size_thread = Arc::clone(&exact_response_size);
+        let http_error_thread = Arc::clone(&http_error);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 1024];
+                let header_end = loop {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                    if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        break Some(position);
+                    }
+                    if raw.len() > 64 * 1024 {
+                        break None;
+                    }
+                };
+                let Some(header_end) = header_end else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                let content_length = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(field, _)| field.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let body_start = header_end + 4;
+                while raw.len() < body_start + content_length {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                }
+                let body_end = (body_start + content_length).min(raw.len());
+                let body = String::from_utf8_lossy(&raw[body_start..body_end]).into_owned();
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                records_thread.lock().unwrap().push((path.clone(), body));
+                if http_error_thread.load(Ordering::SeqCst) != 0
+                    && !path.starts_with("/wallet/broadcasthex")
+                {
+                    let payload = "<html>upstream failure</html>";
+                    let head = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(payload.as_bytes());
+                    continue;
+                }
+                let rejecting = reject_thread.load(Ordering::SeqCst) != 0;
+                let payload: String = if path.starts_with("/wallet/broadcasthex") {
+                    if rejecting {
+                        r#"{"result":false,"code":"CONTRACT_VALIDATE_ERROR","message":"Validate signature error"}"#.to_string()
+                    } else {
+                        r#"{"result":true,"txid":"ab12"}"#.to_string()
+                    }
+                } else if rejecting {
+                    r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#
+                        .to_string()
+                } else {
+                    let exact = exact_response_size_thread.load(Ordering::SeqCst);
+                    let size = response_size_thread.load(Ordering::SeqCst);
+                    if exact != 0 {
+                        exact_rpc_payload(exact)
+                    } else if size == 0 {
+                        r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#.to_string()
+                    } else {
+                        // A valid JSON-RPC result padded to the requested size.
+                        format!(
+                            r#"{{"jsonrpc":"2.0","id":1,"result":"0x{}"}}"#,
+                            "a".repeat(size)
+                        )
+                    }
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(payload.as_bytes());
+            }
+        });
+        Self {
+            base: format!("http://{addr}"),
+            records,
+            reject,
+            response_size,
+            exact_response_size,
+            http_error,
+        }
+    }
+
+    fn reject(&self) {
+        self.reject.store(1, Ordering::SeqCst);
+    }
+
+    /// Answer EVM RPC with HTTP 500 and a non-JSON-RPC (HTML) body.
+    fn set_http_error(&self) {
+        self.http_error.store(1, Ordering::SeqCst);
+    }
+
+    /// Answer with a valid JSON-RPC result of exactly `total` bytes.
+    fn set_exact_response_size(&self, total: usize) {
+        self.exact_response_size.store(total, Ordering::SeqCst);
+    }
+
+    /// Pad a successful EVM JSON-RPC result to roughly this many bytes.
+    fn set_response_size(&self, size: usize) {
+        self.response_size.store(size, Ordering::SeqCst);
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.records.lock().unwrap().clone()
+    }
+}
+
+/// A valid EVM JSON-RPC success of exactly `total` bytes. The two trailing
+/// newlines keep the JSON valid if the last byte(s) are cut, so a truncating
+/// buffer bug shows up as an accepted answer instead of a parse error.
+fn exact_rpc_payload(total: usize) -> String {
+    let prefix = r#"{"jsonrpc":"2.0","id":1,"result":"0x"#;
+    let suffix = "\"}\n\n";
+    let pad = total.saturating_sub(prefix.len() + suffix.len());
+    format!("{prefix}{}{suffix}", "a".repeat(pad))
+}
+
+/// A valid relay request body of exactly `total` bytes.
+fn relay_json_of_len(total: usize) -> String {
+    let hex_len = total - 12;
+    let mut hex = "ab".repeat(hex_len / 2);
+    if hex_len % 2 == 1 {
+        hex.push('a');
+    }
+    format!(r#"{{"raw":"0x{hex}"}}"#)
+}
+
+/// POST a chunked body (no Content-Length) split at `split`, then parse the
+/// response exactly like `raw`.
+fn raw_chunked(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    split: usize,
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect to coordinator");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    for part in [&body[..split], &body[split..]] {
+        if part.is_empty() {
+            continue;
+        }
+        request.push_str(&format!("{:x}\r\n{part}\r\n", part.len()));
+    }
+    request.push_str("0\r\n\r\n");
+    stream.write_all(request.as_bytes()).expect("write request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read response");
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("header terminator");
+    let head = String::from_utf8_lossy(&response[..split]).into_owned();
+    let body = &response[split + 4..];
+    let body = match response_header(&head, "transfer-encoding") {
+        Some(value) if value.to_ascii_lowercase().contains("chunked") => decode_chunked(body),
+        _ => body.to_vec(),
+    };
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("status code");
+    (status, head, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// POST `body` while declaring a different `Content-Length`. The server must
+/// trust the declared length for the cap and never buffer the whole stream.
+fn raw_declared_length(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    declared: usize,
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect to coordinator");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {declared}\r\n\r\n{body}"
+    );
+    stream.write_all(request.as_bytes()).expect("write request");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read response");
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("header terminator");
+    let head = String::from_utf8_lossy(&response[..split]).into_owned();
+    let body = &response[split + 4..];
+    let body = match response_header(&head, "transfer-encoding") {
+        Some(value) if value.to_ascii_lowercase().contains("chunked") => decode_chunked(body),
+        _ => body.to_vec(),
+    };
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("status code");
+    (status, head, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[test]
+fn relay_rejects_unknown_and_unsupported_chains() {
+    let state = TempState::new("relay-chain");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/not-a-chain",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unknown chain"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/bitcoin",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unsupported chain"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_rejects_a_body_over_200_kb() {
+    let state = TempState::new("relay-oversize");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let raw_hex = "ab".repeat(110_000);
+    let body = json!({ "raw": format!("0x{raw_hex}") }).to_string();
+    let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+    assert_eq!(status, 413, "{response}");
+    assert!(response.contains("200 KB"), "{response}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_accepts_a_body_near_the_limit_and_rejects_an_oversize_one() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-body-boundary");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // ~150 KB: under the 200 KB cap, so it reaches the provider.
+    let below = json!({ "raw": format!("0x{}", "ab".repeat(75_000)) }).to_string();
+    assert!(below.len() < 200 * 1024, "fixture is {}", below.len());
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&below));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(mock.requests().len(), 1, "the body must reach the provider");
+
+    // ~220 KB: over the cap, so it is rejected before any provider call.
+    let above = json!({ "raw": format!("0x{}", "ab".repeat(110_000)) }).to_string();
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&above));
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an oversize body must not reach the provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_accepts_a_body_of_exactly_the_cap_and_rejects_a_chunked_oversize() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-body-exact");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // A declared length of exactly 200 KB is inside the cap and must be read
+    // whole: the reader takes one byte past the limit to prove that.
+    let prefix = r#"{"raw":"0x"#;
+    let overhead = prefix.len() + 2;
+    let exact = format!(r#"{prefix}{}"}}"#, "ab".repeat((200 * 1024 - overhead) / 2));
+    assert_eq!(exact.len(), 200 * 1024, "fixture is {}", exact.len());
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&exact));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "a body of exactly the cap must reach the provider"
+    );
+
+    // No declared length, so only the reader's cap can stop an oversize body.
+    let oversize = format!(r#"{prefix}{}"}}"#, "ab".repeat(200 * 1024 / 2));
+    let (status, _, body) = chunked_request(addr, "/api/v1/relay/ethereum", &oversize);
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an oversize chunked body must not reach the provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_buffers_a_provider_answer_up_to_one_megabyte() {
+    let mock = MockRelay::start();
+    mock.set_response_size(4096);
+    let state = TempState::new("relay-provider-body");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // > 2 KB and < 1 MB: the answer is returned verbatim.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.len() > 4096,
+        "provider body was truncated: {}",
+        body.len()
+    );
+
+    // Exactly 1 MiB is inside the cap: the reader takes one byte past it.
+    mock.set_response_size(1024 * 1024 - 38);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "a 1 MiB answer must be accepted: {body}");
+    assert_eq!(
+        body.len(),
+        1024 * 1024,
+        "the answer at the cap was truncated: {}",
+        body.len()
+    );
+
+    // > 1 MB is over the buffer cap and must not be read: the reply never
+    // becomes a provider answer, so the caller sees a transport failure rather
+    // than a truncated "rejection".
+    mock.set_response_size(1_100_000);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "an oversize provider answer must fail: {body}");
+    assert!(
+        body.contains("provider unreachable"),
+        "the oversize answer was read instead of refused: {body}"
+    );
+    assert!(!body.contains("aaaa"), "the oversize answer leaked: {body}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_body_cap_is_exact_for_a_chunked_body() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-chunked-boundary");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // Exactly 200 KB, split into two chunks and sent without Content-Length:
+    // the reader must accept it and reach the provider.
+    let at_limit = relay_json_of_len(200 * 1024);
+    let (status, _, body) = raw_chunked(addr, "POST", "/api/v1/relay/ethereum", &at_limit, 100_000);
+    assert_eq!(status, 200, "exactly 200 KB must pass: {body}");
+    assert_eq!(mock.requests().len(), 1);
+
+    // The same boundary with Content-Length: exactly the cap is accepted.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(&at_limit),
+    );
+    assert_eq!(
+        status, 200,
+        "Content-Length exactly 200 KB must pass: {body}"
+    );
+    assert_eq!(mock.requests().len(), 2);
+
+    // One byte over, chunked: the reader must reject it before any provider
+    // call.
+    let over = relay_json_of_len(200 * 1024 + 1);
+    let (status, _, body) = raw_chunked(addr, "POST", "/api/v1/relay/ethereum", &over, 100_000);
+    assert_eq!(status, 413, "200 KB + 1 must fail: {body}");
+    assert_eq!(
+        mock.requests().len(),
+        2,
+        "the oversize chunked body must not reach the provider"
+    );
+
+    // One byte over with Content-Length: the header check rejects it too.
+    let (status, _, body) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&over));
+    assert_eq!(status, 413, "Content-Length 200 KB + 1 must fail: {body}");
+    assert_eq!(mock.requests().len(), 2);
+
+    // A header over the cap is rejected even when the actual bytes are short:
+    // the declared length is authoritative for the 413.
+    let (status, _, body) = raw_declared_length(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        r#"{"raw":"0x0a0b"}"#,
+        200 * 1024 + 1,
+    );
+    assert_eq!(status, 413, "declared oversize must fail: {body}");
+    assert_eq!(mock.requests().len(), 2);
+
+    handle.shutdown();
+}
+
+#[test]
+fn provider_answer_cap_is_exact_at_one_megabyte() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-provider-exact");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // Exactly 1 MiB is accepted and returned as-is.
+    mock.set_exact_response_size(1024 * 1024);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "exactly 1 MiB must pass: {}", body.len());
+    assert_eq!(body.len(), 1024 * 1024);
+
+    // One byte over: the answer is over the buffer and must fail.
+    mock.set_exact_response_size(1024 * 1024 + 1);
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "1 MiB + 1 must fail: {body}");
+    assert!(!body.contains("aaaa"), "the oversize answer leaked: {body}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_is_rate_limited_per_ip() {
+    let state = TempState::new("relay-rate");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let mut limited = None;
+    for _ in 0..80 {
+        let (status, headers, _) = raw(addr, "POST", "/api/v1/relay/not-a-chain", None, Some("{}"));
+        if status == 429 {
+            limited = Some(headers);
+            break;
+        }
+        assert_eq!(status, 400, "an unknown chain must stay a named 400");
+    }
+    let headers = limited.expect("the relay must hit the public per-IP limiter");
+    assert!(
+        headers.to_ascii_lowercase().contains("retry-after: 1"),
+        "429 must carry Retry-After: {headers}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_forwards_evm_bytes_to_eth_send_raw_transaction() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-evm");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // Bare hex is accepted and normalized to the 0x form EVM expects.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"deadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+
+    // The 0x form passes through unchanged.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    for (path, body) in requests {
+        assert_eq!(path, "/");
+        let sent: serde_json::Value = serde_json::from_str(&body).expect("JSON-RPC body");
+        assert_eq!(sent["method"], "eth_sendRawTransaction");
+        assert_eq!(sent["params"][0], "0xdeadbeef");
+    }
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_forwards_tron_bytes_to_broadcasthex() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-tron");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        Vec::new(),
+        Some(mock.base.clone()),
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/tron",
+        None,
+        Some(r#"{"raw":"0x0a0b"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"result\":true"), "{body}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].0, "/wallet/broadcasthex");
+    let sent: serde_json::Value = serde_json::from_str(&requests[0].1).expect("TRON body");
+    assert_eq!(sent["transaction"], "0a0b");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_surfaces_provider_rejections_without_the_raw_bytes() {
+    let mock = MockRelay::start();
+    mock.reject();
+    let state = TempState::new("relay-reject");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        Some(mock.base.clone()),
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "a JSON-RPC error must not be a 200: {body}");
+    assert!(body.contains("nonce too low"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/tron",
+        None,
+        Some(r#"{"raw":"0x0a0b"}"#),
+    );
+    assert_eq!(status, 502, "a TRON rejection must not be a 200: {body}");
+    assert!(body.contains("CONTRACT_VALIDATE_ERROR"), "{body}");
+    assert!(!body.contains("0a0b"), "raw leaked into the error: {body}");
+
+    // A provider verdict is final: neither family retries or re-broadcasts.
+    let requests = mock.requests();
+    assert_eq!(
+        requests.iter().filter(|(path, _)| path == "/").count(),
+        1,
+        "the EVM error must stop after the first provider: {requests:?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(path, _)| path == "/wallet/broadcasthex")
+            .count(),
+        1,
+        "a TRON error must not be retried: {requests:?}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_does_not_rebroadcast_after_a_json_rpc_error() {
+    let first = MockRelay::start();
+    first.reject();
+    let second = MockRelay::start();
+    let state = TempState::new("relay-no-rebroadcast");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![first.base.clone(), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "{body}");
+    assert!(body.contains("nonce too low"), "{body}");
+
+    assert_eq!(
+        first.requests().len(),
+        1,
+        "the first provider must see exactly one attempt"
+    );
+    assert!(
+        second.requests().is_empty(),
+        "a JSON-RPC error must not be re-broadcast to the next provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_falls_back_after_a_transport_error() {
+    // Bind and drop a listener so the port is closed: connect is refused.
+    let dead = TcpListener::bind("127.0.0.1:0").expect("bind dead provider");
+    let dead_addr = dead.local_addr().expect("dead provider address");
+    drop(dead);
+    let second = MockRelay::start();
+    let state = TempState::new("relay-transport-fallback");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![format!("http://{dead_addr}"), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+    assert_eq!(
+        second.requests().len(),
+        1,
+        "a transport failure must be retried on the next provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_falls_back_after_an_http_error_without_a_json_rpc_body() {
+    let first = MockRelay::start();
+    first.set_http_error();
+    let second = MockRelay::start();
+    let state = TempState::new("relay-http-fallback");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![first.base.clone(), second.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+    assert_eq!(
+        first.requests().len(),
+        1,
+        "the first provider is tried once"
+    );
+    assert_eq!(
+        second.requests().len(),
+        1,
+        "a non-JSON-RPC HTTP error must be retried on the next provider"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_only_accepts_hex_raw_values_with_or_without_a_prefix() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-raw-shape");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        vec![mock.base.clone()],
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    for value in ["", "0x", "0xzz", "zz"] {
+        let body = json!({ "raw": value }).to_string();
+        let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+        assert_eq!(status, 400, "raw {value:?}: {response}");
+        assert!(
+            response.contains("invalid raw transaction"),
+            "raw {value:?}: {response}"
+        );
+    }
+    assert!(
+        mock.requests().is_empty(),
+        "an invalid raw value must not reach a provider"
+    );
+
+    for (value, expected) in [
+        ("0x0a0b", "0x0a0b"),
+        ("0A0B", "0x0A0B"),
+        ("0X0a0b", "0x0a0b"),
+    ] {
+        let body = json!({ "raw": value }).to_string();
+        let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+        assert_eq!(status, 200, "raw {value:?}: {response}");
+        let requests = mock.requests();
+        let sent: serde_json::Value =
+            serde_json::from_str(&requests.last().expect("provider call").1).expect("JSON-RPC");
+        assert_eq!(sent["params"][0], expected, "raw {value:?}");
+    }
+    assert_eq!(mock.requests().len(), 3);
+
+    handle.shutdown();
 }

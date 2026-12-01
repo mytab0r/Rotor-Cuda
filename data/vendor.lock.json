@@ -20,7 +20,7 @@
     {
       "source": "apps/site/balance-providers.js",
       "target": "web/public/balance-providers.js",
-      "sha256": "4ddd5843c4f3d4dc80c58655dd9b37cd8c418144eb2b3db9d30eb8a041f4a671"
+      "sha256": "892d2a38da0d7a929f5de2fbf363e683157620990639a1969fe10c42f6c74fff"
     },
     {
       "source": "apps/site/chains.generated.js",
@@ -65,7 +65,7 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "79d3188d510a736ec480c840937fc80bbf27232e2ed5b3796931ab8bc41584d3"
+      "sha256": "203a99e9aec20d4e119778352046be5f3b67a61f47a80328acc01737f069e9d2"
     },
     {
       "source": "apps/site/site.js",
