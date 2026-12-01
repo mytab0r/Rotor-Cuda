@@ -3394,7 +3394,10 @@ async function auditPage(args) {
         if (!visible(row)) continue;
         const height = Math.round(boxOf(row).height);
         const expanded = Boolean(row.querySelector(".key-details:not([hidden])"));
-        const ceiling = expanded ? 56 : 44;
+        // A stablecoin sum is a sanctioned second line inside the balance cell;
+        // the row then belongs to the two-line 56px band, not the 44px one.
+        const stacked = Boolean(row.querySelector(".key-balance-tokens"));
+        const ceiling = expanded || stacked ? 56 : 44;
         if (height < 40 || height > ceiling) rowIssues.push({ selector: selectorOf(row), height, kind: "key", ceiling });
       }
     }

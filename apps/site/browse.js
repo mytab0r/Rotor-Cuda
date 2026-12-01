@@ -584,29 +584,9 @@
   }
 
   function appendTokenSpans(line, value) {
-    var tokens = value && Array.isArray(value.tokens) ? value.tokens : [];
-    tokens.forEach(function (token) {
-      if (!token) return;
-      if (token.error) {
-        var failed = document.createElement('span');
-        failed.className = 'token err';
-        failed.textContent = String(token.symbol || 'token') + ' unavailable';
-        failed.title = String(token.error);
-        line.appendChild(failed);
-        return;
-      }
-      var amount;
-      try {
-        amount = BigInt(token.amount == null ? 0 : token.amount);
-      } catch (err) {
-        return;
-      }
-      if (amount <= 0n) return;
-      var span = document.createElement('span');
-      span.className = 'bal token has-balance';
-      span.textContent = AMOUNT.coin(amount, token.decimals) + ' ' + token.symbol;
-      line.appendChild(span);
-    });
+    if (cacheApi && typeof cacheApi.appendTokenSpans === 'function') {
+      cacheApi.appendTokenSpans(line, value);
+    }
   }
 
   /* One `.balance-info` line per visible address, matching the donor's packed

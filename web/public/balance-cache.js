@@ -1,9 +1,9 @@
 /* Local balance cache policy and storage.
  *
- * Pure TTL/merge/retry codec plus a thin IndexedDB adapter (memory fallback).
- * No DOM access: the pages own all rendering. Only public addresses, balances
- * and transaction counts are stored; private keys and mnemonic phrases never
- * touch this module.
+ * Pure TTL/merge/retry codec plus a thin IndexedDB adapter (memory fallback),
+ * and the one stablecoin-span renderer the key page and both directories
+ * share. Only public addresses, balances and transaction counts are stored;
+ * private keys and mnemonic phrases never touch this module.
  *
  * Provider TTLs (documented contract):
  *   BTC / Bitcoin-family providers  60 s
@@ -11,10 +11,10 @@
  *   TRON and every other provider   60 s
  */
 (function (root, factory) {
-  var api = factory();
+  var api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root && typeof root === 'object') root.RotorBalanceCache = api;
-}(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
   var TTL_MS = { btc: 60000, evm: 30000, other: 60000 };
@@ -342,6 +342,39 @@
     return out;
   }
 
+  /* One renderer for the stablecoin spans, shared by the key page and both
+   * directory pages. A zero never prints; a failed read is an explicit
+   * "unavailable" span, never a fake zero. The caller supplies the line. */
+  function appendTokenSpans(line, value) {
+    if (!line || typeof line.appendChild !== 'function') return;
+    if (typeof document === 'undefined') return;
+    var amount = root && root.RotorAmount;
+    if (!amount || typeof amount.coin !== 'function') return;
+    var tokens = value && Array.isArray(value.tokens) ? value.tokens : [];
+    tokens.forEach(function (token) {
+      if (!token) return;
+      if (token.error) {
+        var failed = document.createElement('span');
+        failed.className = 'token err';
+        failed.textContent = String(token.symbol || 'token') + ' unavailable';
+        failed.title = String(token.error);
+        line.appendChild(failed);
+        return;
+      }
+      var atomic;
+      try {
+        atomic = BigInt(token.amount == null ? 0 : token.amount);
+      } catch (err) {
+        return;
+      }
+      if (atomic <= 0n) return;
+      var span = document.createElement('span');
+      span.className = 'bal token has-balance';
+      span.textContent = amount.coin(atomic, token.decimals) + ' ' + token.symbol;
+      line.appendChild(span);
+    });
+  }
+
   function hasAddress(address) {
     return typeof address === 'string' && address.trim().length > 0;
   }
@@ -577,6 +610,7 @@
     parseTronConstant: parseTronConstant,
     parseTonJettonBalance: parseTonJettonBalance,
     positiveTokens: positiveTokens,
+    appendTokenSpans: appendTokenSpans,
     parseSuiBalance: parseSuiBalance,
     parseTonBalance: parseTonBalance,
     parseBlockcypherBalance: parseBlockcypherBalance,

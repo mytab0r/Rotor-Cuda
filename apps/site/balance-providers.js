@@ -463,17 +463,10 @@
    * threshold), so a TRON batch cannot turn into N×M requests. */
   async function tronTokenBalance(address, token) {
     var tools = root.RotorKeyTools;
-    if (!tools || typeof tools.tronHexAddress !== 'function') {
+    if (!tools || typeof tools.tronConstantBody !== 'function') {
       throw new Error('TRON token reads need the shared key tools');
     }
-    var owner = tools.tronHexAddress(address);
-    var body = {
-      owner_address: owner,
-      contract_address: tools.tronHexAddress(token.address),
-      function_selector: 'balanceOf(address)',
-      parameter: owner.slice(2).padStart(64, '0'),
-      visible: false
-    };
+    var body = tools.tronConstantBody(address, token.address);
     var list = (providers().byChain.tron || []).filter(function (provider) {
       return provider.id === 'trongrid' || provider.id === 'publicnode';
     });

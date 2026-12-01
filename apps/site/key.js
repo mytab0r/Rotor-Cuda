@@ -1861,6 +1861,16 @@
       button.addEventListener('click', settings.onRetry);
       badge.appendChild(button);
     }
+    /* Stablecoin sums get their own second line inside the status cell: the
+     * native line keeps its compact width, and only this line is nowrap, so a
+     * long amount never stretches the row or the page. */
+    if (settings.tokens && settings.tokens.length && cacheApi &&
+        typeof cacheApi.appendTokenSpans === 'function') {
+      var tokenLine = document.createElement('span');
+      tokenLine.className = 'key-balance-tokens';
+      cacheApi.appendTokenSpans(tokenLine, { tokens: settings.tokens });
+      if (tokenLine.childNodes.length) badge.appendChild(tokenLine);
+    }
   }
 
   function setNoProvider(badge) {
@@ -1893,19 +1903,11 @@
   }
 
   /* A row can be funded only in a stablecoin; the native amount is then zero
-   * but the chain still counts as "has balance". */
+   * but the chain still counts as "has balance". The predicate is the shared
+   * `positiveTokens` codec, so no page carries its own loop. */
   function hasTokenFunds(summary) {
-    var tokens = summary && Array.isArray(summary.tokens) ? summary.tokens : [];
-    for (var index = 0; index < tokens.length; index += 1) {
-      try {
-        if (BigInt(tokens[index] && tokens[index].amount != null ? tokens[index].amount : 0) > 0n) {
-          return true;
-        }
-      } catch (err) {
-        /* a malformed cached amount is not a funded token */
-      }
-    }
-    return false;
+    return !!(cacheApi && typeof cacheApi.positiveTokens === 'function' &&
+      cacheApi.positiveTokens(summary).length);
   }
 
   function renderBalanceOutcome(row, badge, summary, meta) {
@@ -1921,7 +1923,11 @@
     var helper = window.RotorKeyTools;
     var lastTxAge = normalized && normalized.lastTxAt ? timeAgo(normalized.lastTxAt) : '';
     var line = helper && typeof helper.balanceLine === 'function'
-      ? helper.balanceLine(normalized, { age: settings.age, lastTxAge: lastTxAge })
+      ? helper.balanceLine(normalized, {
+        age: settings.age,
+        lastTxAge: lastTxAge,
+        tokenLine: false
+      })
       : '';
     var tokenErrors = helper && typeof helper.tokenErrorText === 'function'
       ? helper.tokenErrorText(normalized)
@@ -1930,30 +1936,39 @@
       ? helper.tokenLineParts(normalized)
       : [];
     var hiddenAge = tokenParts.length ? (lastTxAge ? 'last ' + lastTxAge : settings.age) : '';
+    var tokenText = tokenParts.join(' · ');
     var title = line +
+      (tokenText ? ' · ' + tokenText : '') +
       (hiddenAge ? ' · ' + hiddenAge : '') +
       (tokenErrors ? ' · ' + tokenErrors : '');
-    var funded = amount > 0n || hasTokenFunds(normalized);
+    var visibleTokens = cacheApi && typeof cacheApi.positiveTokens === 'function'
+      ? cacheApi.positiveTokens(normalized)
+      : [];
+    var funded = amount > 0n || visibleTokens.length > 0;
     row.classList.toggle('has-balance', funded);
+    row.classList.toggle('has-tokens', visibleTokens.length > 0);
     row.classList.toggle('is-active', !!(normalized && normalized.active === true));
     row.dataset.active = normalized && normalized.active === true ? '1' : '0';
     if (funded) {
       setBalance(badge, 'ok', line, {
         title: title,
-        ariaLabel: title + ' balance'
+        ariaLabel: title + ' balance',
+        tokens: visibleTokens
       });
       return;
     }
     if (normalized && normalized.active === true) {
       setBalance(badge, 'active', line || '✓', {
         title: title || 'Active, zero balance',
-        ariaLabel: title || 'Active, zero balance'
+        ariaLabel: title || 'Active, zero balance',
+        tokens: visibleTokens
       });
       return;
     }
     setBalance(badge, 'empty', line || '-', {
       title: title || 'Checked; no balance or activity',
-      ariaLabel: title || 'Checked, no balance or activity'
+      ariaLabel: title || 'Checked, no balance or activity',
+      tokens: visibleTokens
     });
   }
 
@@ -1968,7 +1983,7 @@
     rowList().forEach(function (row) {
       delete row.dataset.balanceState;
       delete row.dataset.active;
-      row.classList.remove('has-balance', 'is-active');
+      row.classList.remove('has-balance', 'is-active', 'has-tokens');
     });
     Array.prototype.forEach.call(rowsEl.querySelectorAll('[data-parent="1"] .key-balance'), function (badge) {
       badge.hidden = false;
@@ -2309,17 +2324,10 @@
 
   async function readTronToken(address, token, signal) {
     var tools = window.RotorKeyTools;
-    if (!tools || typeof tools.tronHexAddress !== 'function') {
+    if (!tools || typeof tools.tronConstantBody !== 'function') {
       throw new Error('TRON token decoder unavailable');
     }
-    var owner = tools.tronHexAddress(address);
-    var body = {
-      owner_address: owner,
-      contract_address: tools.tronHexAddress(token.address),
-      function_selector: 'balanceOf(address)',
-      parameter: owner.slice(2).padStart(64, '0'),
-      visible: false
-    };
+    var body = tools.tronConstantBody(address, token.address);
     var providers = tronTokenProviders();
     var lastError = null;
     for (var index = 0; index < providers.length; index += 1) {
@@ -3169,7 +3177,7 @@
         : (err && err.message ? err.message : 'unknown error');
       row.dataset.balanceState = 'err';
       row.dataset.active = '0';
-      row.classList.remove('has-balance', 'is-active');
+      row.classList.remove('has-balance', 'is-active', 'has-tokens');
       setBalance(badge, 'err', '!', {
         title: 'Lookup failed: ' + message,
         ariaLabel: 'Balance lookup failed: ' + message,

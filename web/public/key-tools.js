@@ -281,6 +281,20 @@
     return bytesToHex(bytes.subarray(0, 21));
   }
 
+  /* One builder for the TRON `triggerconstantcontract` balanceOf call, shared
+   * by the key page and the directory provider. Addresses go on the wire in
+   * 41-hex form with `visible:false`, as the wallet's token reads do. */
+  function tronConstantBody(owner, contract) {
+    var ownerHex = tronHexAddress(owner);
+    return {
+      owner_address: ownerHex,
+      contract_address: tronHexAddress(contract),
+      function_selector: 'balanceOf(address)',
+      parameter: ownerHex.slice(2).padStart(64, '0'),
+      visible: false
+    };
+  }
+
   /* Mainnet Wallet Import Format versions for the secp256k1 UTXO chains this
    * site derives. BCH uses the Bitcoin byte, so its WIF is identical to BTC's. */
   var WIF_VERSIONS = { bitcoin: 0x80, litecoin: 0xb0, dogecoin: 0x9e };
@@ -1111,7 +1125,8 @@
   function balanceLine(summary, options) {
     var settings = options || {};
     var tokenParts = tokenLineParts(summary);
-    var parts = [formatAtomic(summary)].concat(tokenParts);
+    var includeTokens = settings.tokenLine !== false;
+    var parts = [formatAtomic(summary)].concat(includeTokens ? tokenParts : []);
     if (summary && summary.txs !== null && summary.txs !== undefined) {
       parts.push(String(summary.txs) + ' tx');
     }
@@ -1359,6 +1374,11 @@
     return scaled > 0n ? scaled : null;
   }
 
+  /* USDT's explicit $1.00 peg: the same value data/assets.json records as
+   * `pegUsd: "1"` for the USDT asset, and the rule the wallet asset table
+   * uses. priceScaled keeps 8 fractional digits, so one dollar is 10^8. */
+  var PEG_USD_SCALED = 100000000n;
+
   /* Atomic amount -> integer USD cents with BigInt, so 18-decimal wei and
    * 8-decimal satoshis never pass through floating point. Rounds half up. */
   function atomicToCents(amount, decimals, scaledPrice) {
@@ -1410,7 +1430,7 @@
        * keeps the ordinary USDCUSDT ticker and is excluded when it is stale
        * or missing (the caller does not pass a stale price). */
       if (String(row.symbol == null ? '' : row.symbol).trim().toUpperCase() === 'USDT') {
-        scaled = 100000000n;
+        scaled = PEG_USD_SCALED;
       } else if (base && Object.prototype.hasOwnProperty.call(table, base)) {
         scaled = priceScaled(table[base]);
       }
@@ -1518,6 +1538,7 @@
     tokenErrorText: tokenErrorText,
     base58Decode: base58Decode,
     tronHexAddress: tronHexAddress,
+    tronConstantBody: tronConstantBody,
     tickerFor: tickerFor,
     tickerList: tickerList,
     priceRequestUrl: priceRequestUrl,
