@@ -1305,6 +1305,7 @@ form.compact { display: flex; flex-wrap: wrap; align-items: center; }
 }
 .chip[aria-pressed="true"],
 .chip[aria-current="page"],
+.chip[role="tab"][aria-selected="true"],
 .chip.is-selected {
   border-color: var(--signal);
   background: var(--signal-soft);
@@ -4332,6 +4333,26 @@ details > summary { min-height: 44px; }
 .wallet-address-line code { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .wallet-address-line a, .wallet-address-line button { flex: 0 0 auto; }
 .wallet-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: 6px; }
+/* Onboarding tabs: one card, two panels. The tab grammar is the shared .chip
+ * with role="tab"; the inline vault block is the create/unlock step shown only
+ * while the vault is missing or locked. */
+.wallet-onboard-choices { margin-top: var(--space-3); }
+.wallet-onboard-panel { margin-top: var(--space-3); }
+.wallet-onboard-panel[hidden] { display: none; }
+.wallet-onboard-vault {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-l);
+  background: var(--surface-2);
+}
+.wallet-onboard-vault[hidden] { display: none; }
+.wallet-onboard-vault .wallet-onboard-vault-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-xs);
+}
+.wallet-onboard-vault .key-buttons { grid-column: 1 / -1; }
 /* Anchor for the seed brute-force popover (§3.14): the popover is absolute,
  * so the wrapping span is the positioned ancestor. Layout only, no size. */
 .wallet-seed-info-wrap { position: relative; display: inline-flex; align-items: center; }
