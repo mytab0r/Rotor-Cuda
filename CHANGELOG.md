@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.11.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.10.1...v2.11.0) (2026-12-01)
+
+
+### Features
+
+* **site:** wallet onboarding tabs hold the forms (ROT-593) ([d63a941](https://github.com/mytab0r/Rotor-Cuda/commit/d63a94107d517d9b115fba6ded0e69ec33477fbb))
+
 ## [2.10.1](https://github.com/mytab0r/Rotor-Cuda/compare/v2.10.0...v2.10.1) (2026-12-01)
 
 
