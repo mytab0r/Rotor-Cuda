@@ -1499,11 +1499,8 @@
     });
   }
 
-  function chooseOnboard(choice, focusField) {
+  function chooseOnboard(choice) {
     applyOnboardChoice(choice);
-    if (!focusField) return;
-    var target = choice === 'seed' ? seedPhrase : importSecret;
-    if (target) target.focus({ preventScroll: true });
   }
 
   function moveOnboardTab(event) {
@@ -1527,7 +1524,7 @@
     [onboardSeed, 'seed']
   ].forEach(function (pair) {
     if (!pair[0]) return;
-    pair[0].addEventListener('click', function () { chooseOnboard(pair[1], true); });
+    pair[0].addEventListener('click', function () { chooseOnboard(pair[1]); });
     pair[0].addEventListener('keydown', moveOnboardTab);
   });
   applyOnboardChoice(state.onboardChoice);
@@ -1704,25 +1701,35 @@
   /* Inline vault blocks: create or unlock the vault, then complete the panel's
    * action immediately — no second click and no second crypto/password path. */
   async function runOnboardVaultAction(kind, mode) {
-    var isKey = kind === 'key';
-    var errorId = isKey ? 'wallet-add-error' : 'wallet-seed-error';
-    var passId = 'wallet-' + kind + '-create-pass';
-    var pass2Id = 'wallet-' + kind + '-create-pass2';
-    var unlockId = 'wallet-' + kind + '-unlock-pass';
-    var ok;
-    if (mode === 'create') {
-      ok = await createVault(byId(passId).value, byId(pass2Id).value, errorId);
-    } else {
-      ok = await unlockVault(byId(unlockId).value, errorId);
-    }
-    if (!ok) return;
-    byId(passId).value = '';
-    byId(pass2Id).value = '';
-    byId(unlockId).value = '';
-    if (isKey) {
-      await importFromKeyPanel();
-    } else {
-      await addSeedKey(seedChain ? seedChain.value : '', seedLabel ? seedLabel.value : '', errorId);
+    var blocks = onboardVaultBlocks[kind] || {};
+    var form = blocks[mode];
+    var submit = form ? form.querySelector('button[type="submit"]') : null;
+    /* A double tap must not start a second createVaultRecord/decrypt. */
+    if (submit && submit.disabled) return;
+    if (submit) submit.disabled = true;
+    try {
+      var isKey = kind === 'key';
+      var errorId = isKey ? 'wallet-add-error' : 'wallet-seed-error';
+      var passId = 'wallet-' + kind + '-create-pass';
+      var pass2Id = 'wallet-' + kind + '-create-pass2';
+      var unlockId = 'wallet-' + kind + '-unlock-pass';
+      var ok;
+      if (mode === 'create') {
+        ok = await createVault(byId(passId).value, byId(pass2Id).value, errorId);
+      } else {
+        ok = await unlockVault(byId(unlockId).value, errorId);
+      }
+      if (!ok) return;
+      byId(passId).value = '';
+      byId(pass2Id).value = '';
+      byId(unlockId).value = '';
+      if (isKey) {
+        await importFromKeyPanel();
+      } else {
+        await addSeedKey(seedChain ? seedChain.value : '', seedLabel ? seedLabel.value : '', errorId);
+      }
+    } finally {
+      if (submit) submit.disabled = false;
     }
   }
 

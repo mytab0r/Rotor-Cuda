@@ -3886,6 +3886,18 @@ async function auditWalletOnboarding(cdp) {
       evidence.keyTab = { keySelected: key.getAttribute('aria-selected'), keyPanel: shown(keyPanel), form: shown(form) };
       if (!shown(form) || !shown(secret)) problems.push('the import form is not visible after the key choice');
       if (!shown(keyPanel)) problems.push('the key tab did not show the key panel');
+      // The old chip model auto-focused the import field on the choice. Tabs
+      // must not steal focus from the tab (screen readers), so the equivalent
+      // is: the field sits inside the visible key panel, switching leaves focus
+      // on the tab, and an explicit .focus() reaches the field.
+      const secretInPanel = secret.closest('[role="tabpanel"]') === keyPanel;
+      const focusStayedOnTab = document.activeElement === key;
+      secret.focus();
+      const focusRequested = document.activeElement === secret;
+      evidence.focus = { secretInPanel, focusStayedOnTab, focusRequested };
+      if (!secretInPanel) problems.push('the key field is not inside the key tabpanel');
+      if (!focusStayedOnTab) problems.push('switching to the key tab stole focus from the tab');
+      if (!focusRequested) problems.push('the key field did not take focus inside the visible panel');
 
       // A mainnet WIF reaches the vault from the onboarding entry.
       secret.value = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn';

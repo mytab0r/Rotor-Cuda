@@ -556,7 +556,7 @@
     },
     {
       "id": "wallet-onboarding-key-entry",
-      "rule": "The onboarding screen offers a seed-phrase and a private-key/WIF entry as shared 44px chips next to each other; the key choice focuses the import form and both a WIF and a 64-hex key reach the vault from there.",
+      "rule": "The onboarding screen offers a private-key/WIF tab and a seed-phrase tab as shared 44px chip tabs; the key tab is first and default and shows its import form in place, switching tabs does not steal focus from the tab, the key field takes focus on request inside the visible panel, and both a WIF and a 64-hex key reach the vault from there.",
       "batch": "phase 4",
       "implemented_in": "scripts/ui-audit.mjs",
       "doc_anchor": "docs/design-system/DESIGN-SYSTEM.md#8-gate-coverage",

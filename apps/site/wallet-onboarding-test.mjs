@@ -96,6 +96,9 @@ assert(/createVault\(pass, again, 'wallet-create-error'\)/.test(script), "the fu
 assert(/unlockVault\(pass, 'wallet-unlock-error'\)/.test(script), "the full unlock form calls unlockVault");
 assert(/await importFromKeyPanel\(\)/.test(script), "the full import form calls the shared import path");
 assert(/runOnboardVaultAction\(spec\[0\], spec\[1\]\)/.test(script), "inline blocks create or unlock then act");
+assert(/if \(submit && submit\.disabled\) return;/.test(script), "the inline submit is guarded against a double tap");
+assert(/submit\.disabled = true/.test(script), "the inline submit is disabled during the operation");
+assert(/\} finally \{\r?\n\s+if \(submit\) submit\.disabled = false;/.test(script), "the inline submit is restored after the operation");
 assert(/await importFromKeyPanel\(\);/.test(script), "inline key create/unlock stores the key without a second click");
 assert(/await addSeedKey\(seedChain/.test(script), "inline seed create/unlock derives the seed key without a second click");
 assert(/applyOnboardChoice\(state\.onboardChoice\)/.test(script), "the choice is re-applied after unlock");
