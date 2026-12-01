@@ -50,6 +50,15 @@ const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // A TRON base58check address: `T`, then 33 base58 characters. `wtrx` is the
 // wrapped-TRX (WTRX) contract the SunSwap router path uses.
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+// Stablecoin contracts a chain carries. One list per chain; TRON derives it
+// from `swap.tokens` (see deriveTronTokens), so a contract address has one home.
+const TOKEN_SYMBOLS = new Set(["USDT", "USDC"]);
+const TOKEN_ADDRESS_RES = new Map([
+  ["evm", /^0x[0-9a-fA-F]{40}$/],
+  ["solana", /^[1-9A-HJ-NP-Za-km-z]{32,44}$/],
+  ["ton", /^[A-Za-z0-9_-]{48}$/],
+  ["tron", TRON_ADDRESS_RE],
+]);
 const FAMILIES = new Set([
   "btc",
   "evm",
@@ -184,6 +193,60 @@ function validateSwap(chain, where) {
   return { router: swap.router, tokens };
 }
 
+// A chain's stablecoin contract list. Every entry must be USDT or USDC, carry
+// an address in the chain family's own encoding and an integer decimals value;
+// a symbol+address pair may appear once. The path in an error names the chain
+// slug and the exact field.
+export function validateTokenList(chain, list, where = CHAINS_PATH) {
+  const at = `${where}.${chain.slug}.tokens`;
+  if (!Array.isArray(list) || list.length < 1) {
+    fail(`${at} must be a non-empty array`);
+  }
+  const addressRe = TOKEN_ADDRESS_RES.get(chain.family);
+  if (!addressRe) fail(`${at} is not supported on family ${chain.family}`);
+  const pairs = new Set();
+  const tokens = [];
+  for (const [index, token] of list.entries()) {
+    const tokenAt = `${at}[${index}]`;
+    if (!isObject(token)) fail(`${tokenAt} must be an object`);
+    if (typeof token.symbol !== "string" || !TOKEN_SYMBOLS.has(token.symbol)) {
+      fail(`${tokenAt}.symbol must be USDT or USDC: ${token.symbol}`);
+    }
+    if (typeof token.address !== "string" || !addressRe.test(token.address)) {
+      fail(`${tokenAt}.address must use the ${chain.family} address format: ${token.address}`);
+    }
+    if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 18) {
+      fail(`${tokenAt}.decimals must be an integer between 0 and 18`);
+    }
+    // EVM addresses are hex and case-insensitive; the other families encode
+    // case-sensitive alphabets, so their pairs compare verbatim.
+    const address = chain.family === "evm" ? token.address.toLowerCase() : token.address;
+    const pair = `${token.symbol}:${address}`;
+    if (pairs.has(pair)) fail(`${tokenAt} repeats symbol+address ${token.symbol} ${token.address}`);
+    pairs.add(pair);
+    tokens.push({ symbol: token.symbol, address: token.address, decimals: token.decimals });
+  }
+  return tokens;
+}
+
+export function validateTokens(chain, where = CHAINS_PATH) {
+  return validateTokenList(chain, chain.tokens, where);
+}
+
+// TRON already carries its curated contracts under `swap.tokens`. Deriving the
+// stablecoin list from that table keeps one address value instead of two; WTRX
+// and the native TRX are swap tokens, not stablecoins, so they drop out.
+function deriveTronTokens(chain, where) {
+  if (chain.tokens !== undefined) {
+    fail(`${where}.${chain.slug}.tokens must be derived from swap.tokens; keep one list`);
+  }
+  if (!isObject(chain.swap) || !Array.isArray(chain.swap.tokens)) return null;
+  const derived = chain.swap.tokens.filter(
+    (token) => isObject(token) && TOKEN_SYMBOLS.has(token.symbol),
+  );
+  return validateTokenList(chain, derived, where);
+}
+
 export function loadData(root = REPO_ROOT) {
   const chainsJson = readJson(root, CHAINS_PATH);
   const providersJson = readJson(root, PROVIDERS_PATH);
@@ -236,6 +299,12 @@ export function loadData(root = REPO_ROOT) {
       if (chain.family !== "tron") fail(`${where}.swap is only meaningful for the tron family`);
     }
     const swap = chain.swap === undefined ? null : validateSwap(chain, where);
+    let tokens = null;
+    if (chain.family === "tron") {
+      tokens = deriveTronTokens(chain, CHAINS_PATH);
+    } else if (chain.tokens !== undefined) {
+      tokens = validateTokens(chain, CHAINS_PATH);
+    }
     const entry = {
       slug: chain.slug,
       name: chain.name,
@@ -250,6 +319,7 @@ export function loadData(root = REPO_ROOT) {
     };
     if (chain.wtrx !== undefined) entry.wtrx = chain.wtrx;
     if (swap) entry.swap = swap;
+    if (tokens) entry.tokens = tokens;
     chains.push(entry);
   }
   chains.sort((left, right) => left.order - right.order);
@@ -380,7 +450,7 @@ function prefixOf(template) {
   return index === -1 ? template : template.slice(0, index);
 }
 
-function renderJs(data, eol = "\n") {
+export function renderJs(data, eol = "\n") {
   // `data.chains` is already sorted by the canonical `order`; production
   // chains (the 18 site hubs) come before the testnets and drive every
   // consumer-facing list.
@@ -406,6 +476,7 @@ function renderJs(data, eol = "\n") {
     };
     if (chain.wtrx) entry.wtrx = chain.wtrx;
     if (chain.swap) entry.swap = chain.swap;
+    if (chain.tokens) entry.tokens = chain.tokens;
     bySlug[chain.slug] = entry;
   }
   const byChain = {};

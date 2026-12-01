@@ -21,7 +21,11 @@
       "order": 2,
       "family": "evm",
       "explorer": "https://etherscan.io/address/{address}",
-      "explorerTx": "https://etherscan.io/tx/{tx}"
+      "explorerTx": "https://etherscan.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "decimals": 6 },
+        { "symbol": "USDT", "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7", "decimals": 6 }
+      ]
     },
     {
       "slug": "bnb",
@@ -32,7 +36,11 @@
       "order": 3,
       "family": "evm",
       "explorer": "https://bscscan.com/address/{address}",
-      "explorerTx": "https://bscscan.com/tx/{tx}"
+      "explorerTx": "https://bscscan.com/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDT", "address": "0x55d398326f99059fF775485246999027B3197955", "decimals": 18 },
+        { "symbol": "USDC", "address": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", "decimals": 18 }
+      ]
     },
     {
       "slug": "arbitrum",
@@ -43,7 +51,10 @@
       "order": 4,
       "family": "evm",
       "explorer": "https://arbiscan.io/address/{address}",
-      "explorerTx": "https://arbiscan.io/tx/{tx}"
+      "explorerTx": "https://arbiscan.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "decimals": 6 }
+      ]
     },
     {
       "slug": "optimism",
@@ -54,7 +65,10 @@
       "order": 5,
       "family": "evm",
       "explorer": "https://optimistic.etherscan.io/address/{address}",
-      "explorerTx": "https://optimistic.etherscan.io/tx/{tx}"
+      "explorerTx": "https://optimistic.etherscan.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85", "decimals": 6 }
+      ]
     },
     {
       "slug": "base",
@@ -65,7 +79,10 @@
       "order": 6,
       "family": "evm",
       "explorer": "https://basescan.org/address/{address}",
-      "explorerTx": "https://basescan.org/tx/{tx}"
+      "explorerTx": "https://basescan.org/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "decimals": 6 }
+      ]
     },
     {
       "slug": "polygon",
@@ -76,7 +93,10 @@
       "order": 7,
       "family": "evm",
       "explorer": "https://polygonscan.com/address/{address}",
-      "explorerTx": "https://polygonscan.com/tx/{tx}"
+      "explorerTx": "https://polygonscan.com/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", "decimals": 6 }
+      ]
     },
     {
       "slug": "avalanche",
@@ -87,7 +107,11 @@
       "order": 8,
       "family": "evm",
       "explorer": "https://snowtrace.io/address/{address}",
-      "explorerTx": "https://snowtrace.io/tx/{tx}"
+      "explorerTx": "https://snowtrace.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", "decimals": 6 },
+        { "symbol": "USDT", "address": "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7", "decimals": 6 }
+      ]
     },
     {
       "slug": "zksync",
@@ -98,7 +122,10 @@
       "order": 9,
       "family": "evm",
       "explorer": "https://explorer.zksync.io/address/{address}",
-      "explorerTx": "https://explorer.zksync.io/tx/{tx}"
+      "explorerTx": "https://explorer.zksync.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0x1d17CBcF0D6D143135aE902365D2E5e2A16538D4", "decimals": 6 }
+      ]
     },
     {
       "slug": "solana",
@@ -108,7 +135,11 @@
       "decimals": 9,
       "order": 10,
       "family": "solana",
-      "explorer": "https://solscan.io/account/{address}"
+      "explorer": "https://solscan.io/account/{address}",
+      "tokens": [
+        { "symbol": "USDC", "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "decimals": 6 },
+        { "symbol": "USDT", "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "decimals": 6 }
+      ]
     },
     {
       "slug": "tron",
@@ -214,7 +245,10 @@
       "decimals": 9,
       "order": 18,
       "family": "ton",
-      "explorer": "https://tonviewer.com/{address}"
+      "explorer": "https://tonviewer.com/{address}",
+      "tokens": [
+        { "symbol": "USDT", "address": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs", "decimals": 6 }
+      ]
     },
     {
       "slug": "bitcoin-testnet",
@@ -238,7 +272,10 @@
       "family": "evm",
       "testnet": true,
       "explorer": "https://sepolia.etherscan.io/address/{address}",
-      "explorerTx": "https://sepolia.etherscan.io/tx/{tx}"
+      "explorerTx": "https://sepolia.etherscan.io/tx/{tx}",
+      "tokens": [
+        { "symbol": "USDC", "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", "decimals": 6 }
+      ]
     },
     {
       "slug": "bnb-testnet",

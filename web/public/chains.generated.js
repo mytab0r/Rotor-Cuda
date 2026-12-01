@@ -34,7 +34,19 @@
       "explorer": "https://etherscan.io/address/{address}",
       "explorerPrefix": "https://etherscan.io/address/",
       "explorerTx": "https://etherscan.io/tx/{tx}",
-      "explorerTxPrefix": "https://etherscan.io/tx/"
+      "explorerTxPrefix": "https://etherscan.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "decimals": 6
+        },
+        {
+          "symbol": "USDT",
+          "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+          "decimals": 6
+        }
+      ]
     },
     "bnb": {
       "slug": "bnb",
@@ -49,7 +61,19 @@
       "explorer": "https://bscscan.com/address/{address}",
       "explorerPrefix": "https://bscscan.com/address/",
       "explorerTx": "https://bscscan.com/tx/{tx}",
-      "explorerTxPrefix": "https://bscscan.com/tx/"
+      "explorerTxPrefix": "https://bscscan.com/tx/",
+      "tokens": [
+        {
+          "symbol": "USDT",
+          "address": "0x55d398326f99059fF775485246999027B3197955",
+          "decimals": 18
+        },
+        {
+          "symbol": "USDC",
+          "address": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+          "decimals": 18
+        }
+      ]
     },
     "arbitrum": {
       "slug": "arbitrum",
@@ -64,7 +88,14 @@
       "explorer": "https://arbiscan.io/address/{address}",
       "explorerPrefix": "https://arbiscan.io/address/",
       "explorerTx": "https://arbiscan.io/tx/{tx}",
-      "explorerTxPrefix": "https://arbiscan.io/tx/"
+      "explorerTxPrefix": "https://arbiscan.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "decimals": 6
+        }
+      ]
     },
     "optimism": {
       "slug": "optimism",
@@ -79,7 +110,14 @@
       "explorer": "https://optimistic.etherscan.io/address/{address}",
       "explorerPrefix": "https://optimistic.etherscan.io/address/",
       "explorerTx": "https://optimistic.etherscan.io/tx/{tx}",
-      "explorerTxPrefix": "https://optimistic.etherscan.io/tx/"
+      "explorerTxPrefix": "https://optimistic.etherscan.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+          "decimals": 6
+        }
+      ]
     },
     "base": {
       "slug": "base",
@@ -94,7 +132,14 @@
       "explorer": "https://basescan.org/address/{address}",
       "explorerPrefix": "https://basescan.org/address/",
       "explorerTx": "https://basescan.org/tx/{tx}",
-      "explorerTxPrefix": "https://basescan.org/tx/"
+      "explorerTxPrefix": "https://basescan.org/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "decimals": 6
+        }
+      ]
     },
     "polygon": {
       "slug": "polygon",
@@ -109,7 +154,14 @@
       "explorer": "https://polygonscan.com/address/{address}",
       "explorerPrefix": "https://polygonscan.com/address/",
       "explorerTx": "https://polygonscan.com/tx/{tx}",
-      "explorerTxPrefix": "https://polygonscan.com/tx/"
+      "explorerTxPrefix": "https://polygonscan.com/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+          "decimals": 6
+        }
+      ]
     },
     "avalanche": {
       "slug": "avalanche",
@@ -124,7 +176,19 @@
       "explorer": "https://snowtrace.io/address/{address}",
       "explorerPrefix": "https://snowtrace.io/address/",
       "explorerTx": "https://snowtrace.io/tx/{tx}",
-      "explorerTxPrefix": "https://snowtrace.io/tx/"
+      "explorerTxPrefix": "https://snowtrace.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E",
+          "decimals": 6
+        },
+        {
+          "symbol": "USDT",
+          "address": "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7",
+          "decimals": 6
+        }
+      ]
     },
     "zksync": {
       "slug": "zksync",
@@ -139,7 +203,14 @@
       "explorer": "https://explorer.zksync.io/address/{address}",
       "explorerPrefix": "https://explorer.zksync.io/address/",
       "explorerTx": "https://explorer.zksync.io/tx/{tx}",
-      "explorerTxPrefix": "https://explorer.zksync.io/tx/"
+      "explorerTxPrefix": "https://explorer.zksync.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0x1d17CBcF0D6D143135aE902365D2E5e2A16538D4",
+          "decimals": 6
+        }
+      ]
     },
     "solana": {
       "slug": "solana",
@@ -154,7 +225,19 @@
       "explorer": "https://solscan.io/account/{address}",
       "explorerPrefix": "https://solscan.io/account/",
       "explorerTx": null,
-      "explorerTxPrefix": null
+      "explorerTxPrefix": null,
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "decimals": 6
+        },
+        {
+          "symbol": "USDT",
+          "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+          "decimals": 6
+        }
+      ]
     },
     "tron": {
       "slug": "tron",
@@ -195,7 +278,19 @@
             "decimals": 6
           }
         ]
-      }
+      },
+      "tokens": [
+        {
+          "symbol": "USDT",
+          "address": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+          "decimals": 6
+        },
+        {
+          "symbol": "USDC",
+          "address": "TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8",
+          "decimals": 6
+        }
+      ]
     },
     "xrp": {
       "slug": "xrp",
@@ -300,7 +395,14 @@
       "explorer": "https://tonviewer.com/{address}",
       "explorerPrefix": "https://tonviewer.com/",
       "explorerTx": null,
-      "explorerTxPrefix": null
+      "explorerTxPrefix": null,
+      "tokens": [
+        {
+          "symbol": "USDT",
+          "address": "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+          "decimals": 6
+        }
+      ]
     },
     "bitcoin-testnet": {
       "slug": "bitcoin-testnet",
@@ -330,7 +432,14 @@
       "explorer": "https://sepolia.etherscan.io/address/{address}",
       "explorerPrefix": "https://sepolia.etherscan.io/address/",
       "explorerTx": "https://sepolia.etherscan.io/tx/{tx}",
-      "explorerTxPrefix": "https://sepolia.etherscan.io/tx/"
+      "explorerTxPrefix": "https://sepolia.etherscan.io/tx/",
+      "tokens": [
+        {
+          "symbol": "USDC",
+          "address": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+          "decimals": 6
+        }
+      ]
     },
     "bnb-testnet": {
       "slug": "bnb-testnet",
