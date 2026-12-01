@@ -264,6 +264,17 @@
     return '0x' + bytesToHex(body);
   }
 
+  /* TRON `wallet/broadcasthex` answers `{result: true}` on acceptance. A
+   * refusal carries a code and a message; both are surfaced unchanged. */
+  function assertTronBroadcast(response) {
+    if (response && response.result === true) return response;
+    var detail = '';
+    if (response && response.code) detail += ' (' + response.code + ')';
+    if (response && response.message) detail += ' ' + response.message;
+    if (!detail) detail = ' ' + JSON.stringify(response);
+    throw new Error('The relay rejected the TRON transaction' + detail + '.');
+  }
+
   /* ------------------------------------------------------------- receipts */
 
   function evmReceiptState(response) {
@@ -389,6 +400,7 @@
     relayBody: relayBody,
     pickRelayResult: pickRelayResult,
     createRelayFetch: createRelayFetch,
+    assertTronBroadcast: assertTronBroadcast,
     tronSignedRaw: tronSignedRaw,
     receiptState: receiptState,
     evmReceiptState: evmReceiptState,

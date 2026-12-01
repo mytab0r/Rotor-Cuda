@@ -199,6 +199,15 @@ test("the signed TRON envelope frames raw_data_hex and the 65-byte signature", (
     /raw_data_hex/);
 });
 
+test("a TRON broadcast refusal is surfaced with its provider message", () => {
+  assert.equal(run.assertTronBroadcast({ result: true }).result, true);
+  assert.throws(
+    () => run.assertTronBroadcast({ code: "CONTRACT_VALIDATE_ERROR", message: "energy is not enough" }),
+    /CONTRACT_VALIDATE_ERROR.*energy is not enough/
+  );
+  assert.throws(() => run.assertTronBroadcast({ result: false }), /rejected the TRON transaction/);
+});
+
 /* --------------------------------------------------------------- receipts */
 
 test("an EVM receipt is pending until mined and fails on a zero status", () => {

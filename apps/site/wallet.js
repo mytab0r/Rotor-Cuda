@@ -5456,7 +5456,9 @@
     if (sweepStatus) {
       sweepStatus.textContent = 'Relaying the ' + item.chain.name + ' transaction…';
     }
-    await relaySweepBody('tron', sweepRun.relayBody(raw));
+    await relaySweepBody('tron', sweepRun.relayBody(raw)).then(function (response) {
+      sweepRun.assertTronBroadcast(response);
+    });
     if (sweepStatus) {
       sweepStatus.textContent = 'Waiting for the TRON receipt…';
     }
