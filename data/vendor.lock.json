@@ -65,7 +65,7 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "8b0e4ef512b619181965061d97d62bc2be0819479ecbfab9344b9cdf485e9a67"
+      "sha256": "f56c5727f72cd127ba73ceb12dd0a8fa4645c6c74e67f97f82e3a0a216e5f46a"
     },
     {
       "source": "apps/site/site.js",
