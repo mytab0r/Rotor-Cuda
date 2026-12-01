@@ -119,6 +119,15 @@
         ],
         "createdAt": "2026-11-24T12:07:03.366Z",
         "reason": "shared .table-scroll grammar: padding 0 on the scroll container is required by AGENTS.md; cells inset their own text by 8/12px. Detector does not account for cell padding."
+      },
+      {
+        "rule": "aphoristic-cadence",
+        "value": "*",
+        "files": [
+          "apps/site/wallet.html"
+        ],
+        "createdAt": "2026-11-30T21:59:34.778Z",
+        "reason": "board steward, 2026-12-01: wallet.html has one rebuttal sentence ('No key leaves this tab.') and the rule triggers at 3+ sections — false positive"
       }
     ]
   }
