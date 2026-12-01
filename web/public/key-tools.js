@@ -852,9 +852,21 @@
     var slug = chainSlug(id);
     var meta = slug ? SSOT_CHAINS.bySlug[slug] : null;
     if (!meta) {
-      return { ticker: String(id == null ? '' : id).toUpperCase(), icon: 'ui-blockchain', decimals: 0 };
+      return {
+        name: String(id == null ? '' : id).toUpperCase(),
+        ticker: String(id == null ? '' : id).toUpperCase(),
+        icon: 'ui-blockchain',
+        decimals: 0,
+        tokens: []
+      };
     }
-    return { ticker: meta.symbol, icon: meta.icon, decimals: meta.decimals };
+    return {
+      name: meta.name,
+      ticker: meta.symbol,
+      icon: meta.icon,
+      decimals: meta.decimals,
+      tokens: Array.isArray(meta.tokens) ? meta.tokens : []
+    };
   }
 
   /* Within the TON family the rows render v4R2 (the donor's format and the

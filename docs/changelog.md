@@ -29,6 +29,9 @@ answer).
 - **USDT and USDC on Solana** now load without a provider key: the page derives
   the token account from the address locally and reads it through the public
   RPC, so the Solana rows no longer show those tokens as unavailable. (ROT-579)
+- The key table names the network on every row — `Ethereum · USDC · USDT`
+  instead of six EVM rows all reading `ETH` — and lists the stablecoins the row
+  checks, so a zero balance no longer hides that the tokens were read. (ROT-589)
 
 ## 2.7.0 — 2026-11-25
 

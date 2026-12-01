@@ -1262,10 +1262,20 @@
       var chainId = document.createElement('span');
       chainId.className = 'key-chain-id';
       chainId.appendChild(svgUse('/icons.svg#' + chain.icon, 'key-chain-icon'));
-      var ticker = document.createElement('span');
-      ticker.className = 'key-chain-ticker';
-      ticker.textContent = addr.sharedEvm ? (EVM_CHAINS[addr.id] ? EVM_CHAINS[addr.id].symbol : chain.ticker) : chain.ticker;
-      chainId.appendChild(ticker);
+      /* The chain column names the network, not its native ticker: six EVM
+       * networks would otherwise all read "ETH" and the icons would be the only
+       * difference. The stablecoins the row checks ride the same line, because
+       * a zero balance is never printed; the contracts live in the tooltip. */
+      var chainName = document.createElement('span');
+      chainName.className = 'key-chain-name';
+      var symbols = chain.tokens.map(function (token) { return token.symbol; });
+      chainName.textContent = symbols.length ? chain.name + ' · ' + symbols.join(' · ') : chain.name;
+      if (symbols.length) {
+        chainId.title = chain.tokens.map(function (token) {
+          return token.symbol + ' ' + token.address;
+        }).join('\n');
+      }
+      chainId.appendChild(chainName);
       chainCell.appendChild(chainId);
     }
     row.appendChild(chainCell);
