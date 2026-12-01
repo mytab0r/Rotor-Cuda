@@ -1,8 +1,8 @@
 # Rotor board sync
 
-The **Rotor** GitHub Project (`mytab0r`, number 3,
-<https://github.com/users/mytab0r/projects/3>) mirrors the repository work so
-the owner can see status without opening `openspec/` or the pull-request list.
+The **Rotor** GitHub Project (`mytab0r`, number 3; private, so there is no
+public URL) mirrors the repository work so the owner can see status without
+opening `openspec/` or the pull-request list.
 The task-tracking convention itself is `docs/process/task-tracking.md`.
 
 ## What is mirrored
