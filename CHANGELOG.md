@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.12.1](https://github.com/mytab0r/Rotor-Cuda/compare/v2.12.0...v2.12.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **board:** map three shipped epics to one milestone ([#598](https://github.com/mytab0r/Rotor-Cuda/issues/598)) ([a537bec](https://github.com/mytab0r/Rotor-Cuda/commit/a537bec502f835975f9ef365c5cf86a1250a0643))
+* **board:** map three shipped epics to one milestone ([#598](https://github.com/mytab0r/Rotor-Cuda/issues/598)) ([a537bec](https://github.com/mytab0r/Rotor-Cuda/commit/a537bec502f835975f9ef365c5cf86a1250a0643))
+
 ## [2.12.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.11.0...v2.12.0) (2026-12-01)
 
 
