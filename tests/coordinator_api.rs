@@ -1502,6 +1502,10 @@ fn public_pages_and_assets_are_served() {
                 "/wallet-swap.js",
                 "id=\"wallet-swap\"",
                 "id=\"wallet-swap-quote\"",
+                "/wallet-sweep.js",
+                "/wallet-sweep-run.js",
+                "id=\"wallet-sweep-card\"",
+                "id=\"wallet-sweep-plan\"",
                 "/theme.js",
             ],
         ),
@@ -1566,6 +1570,8 @@ fn public_pages_and_assets_are_served() {
         ("/wallet-btc.js", "RotorBtcSend"),
         ("/wallet-tron.js", "RotorTronWallet"),
         ("/wallet-swap.js", "RotorSwap"),
+        ("/wallet-sweep.js", "RotorSweep"),
+        ("/wallet-sweep-run.js", "RotorSweepRun"),
         ("/vanity-worker.js", "derive_report"),
     ] {
         let (status, headers, body) = raw(addr, "GET", path, None, None);
