@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.10.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.9.0...v2.10.0) (2026-12-01)
+
+
+### Features
+
+* **site:** Solana USDT and USDC balances from the derived ATA (ROT-578) ([5480b94](https://github.com/mytab0r/Rotor-Cuda/commit/5480b94c1dc276ffed088e0f83b6196ac7d1e62e))
+
+
+### Documentation
+
+* **spec:** archive the solana-token-accounts change ([16e759b](https://github.com/mytab0r/Rotor-Cuda/commit/16e759b27b2b03ad13312127d241e28ba39f0b24))
+
 ## [2.9.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.8.3...v2.9.0) (2026-12-01)
 
 
