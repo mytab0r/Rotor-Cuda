@@ -50,7 +50,7 @@
     {
       "source": "apps/site/key-tools.js",
       "target": "web/public/key-tools.js",
-      "sha256": "70d8af1ff0d388db89b54dd4a2c1698fd8e374cd5f44fbe9f05c6f20ee8d2fbf"
+      "sha256": "773fe42d59e666abf791016d99d4f77e37354f94f596d9cc9d7b68f74ac9157d"
     },
     {
       "source": "apps/site/rotor_wasm.wasm",
@@ -65,7 +65,7 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "0d5fd43bb8f8cf4b30c0189362c6c409c8b6c5123bbc7532bd89cc44781407ca"
+      "sha256": "51b0861888576a3465eec78e03442edada11c7f9843fb7783c90c05c4568fe97"
     },
     {
       "source": "apps/site/site.js",
