@@ -78,6 +78,8 @@ use std::collections::HashSet;
 use rotor_core::point::{Affine, Jacobian};
 use rotor_core::scalar::Scalar;
 
+use ed25519_dalek::VerifyingKey;
+
 /// Keys chained per batch; one field inversion per batch.
 const BATCH_SIZE: usize = 2048;
 
@@ -1016,6 +1018,116 @@ pub extern "C" fn public_key_subtract(a_ptr: u32, a_len: u32, b_ptr: u32, b_len:
         return ERR_BAD_TARGET;
     };
     session_mut().pubkey_subtract(a, b)
+}
+
+/// Solana Token Program ID (`Tokenkeg...`), the second ATA seed.
+const TOKEN_PROGRAM_ID: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+/// Solana Associated Token Account program ID, the derivation program.
+const ATA_PROGRAM_ID: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
+/// Decode a Base58 public key into exactly 32 bytes.
+fn solana_public_key(text: &str, label: &str) -> Result<[u8; 32], String> {
+    let bytes = base58::decode(text)?;
+    let length = bytes.len();
+    bytes
+        .try_into()
+        .map_err(|_| format!("{label} must be 32 bytes, got {length}"))
+}
+
+/// Solana's `findProgramAddress`: hash `seeds || [bump] || program_id ||
+/// "ProgramDerivedAddress"` for a descending bump and keep the first digest
+/// that is not a valid ed25519 point.
+fn find_program_address(seeds: &[u8], program: &[u8; 32]) -> Result<[u8; 32], String> {
+    for bump in (0u8..=u8::MAX).rev() {
+        let mut message = Vec::with_capacity(seeds.len() + 1 + 32 + 21);
+        message.extend_from_slice(seeds);
+        message.push(bump);
+        message.extend_from_slice(program);
+        message.extend_from_slice(b"ProgramDerivedAddress");
+        let hash = hashes::sha256(&message);
+        if VerifyingKey::from_bytes(&hash).is_err() {
+            return Ok(hash);
+        }
+    }
+    Err("no valid ATA bump seed".to_owned())
+}
+
+/// Base58 Associated Token Account address of `(owner, mint)`.
+fn solana_ata_address(owner: &str, mint: &str) -> Result<String, String> {
+    let owner = solana_public_key(owner, "owner")?;
+    let mint = solana_public_key(mint, "mint")?;
+    let token_program = solana_public_key(TOKEN_PROGRAM_ID, "token program id")?;
+    let ata_program = solana_public_key(ATA_PROGRAM_ID, "ATA program id")?;
+
+    let mut seeds = Vec::with_capacity(96);
+    seeds.extend_from_slice(&owner);
+    seeds.extend_from_slice(&token_program);
+    seeds.extend_from_slice(&mint);
+    let address = find_program_address(&seeds, &ata_program)?;
+    Ok(bs58::encode(address).into_string())
+}
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < '\u{20}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// JSON reply of [`solana_ata`]: an address or a flat error message.
+fn solana_ata_json(owner: &str, mint: &str) -> String {
+    match solana_ata_address(owner, mint) {
+        Ok(address) => format!(r#"{{"address":"{address}"}}"#),
+        Err(message) => format!(r#"{{"error":"{}"}}"#, json_escape(&message)),
+    }
+}
+
+/// Copy a JSON reply into a fresh allocation and pack `(pointer << 32) |
+/// length`. Returns 0 when the allocation fails.
+fn json_blob(json: &str) -> u64 {
+    let bytes = json.as_bytes();
+    let Ok(length) = u32::try_from(bytes.len()) else {
+        return 0;
+    };
+    let pointer = alloc(length);
+    if pointer == 0 {
+        return 0;
+    }
+    // SAFETY: `alloc` reserved `length` writable bytes in wasm linear memory.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer as *mut u8, bytes.len()) };
+    (u64::from(pointer) << 32) | u64::from(length)
+}
+
+/// Derive the Solana Associated Token Account of `(owner, mint)`.
+///
+/// Both inputs are UTF-8 Base58 public keys. Returns `(pointer << 32) | length`
+/// of a freshly allocated UTF-8 JSON blob, `{"address":"<base58>"}` or
+/// `{"error":"<text>"}`; 0 means the allocation failed. The caller must
+/// `dealloc(pointer, length)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn solana_ata(owner_ptr: u32, owner_len: u32, mint_ptr: u32, mint_len: u32) -> u64 {
+    let (Some(owner_bytes), Some(mint_bytes)) = (
+        read_bytes(owner_ptr, owner_len),
+        read_bytes(mint_ptr, mint_len),
+    ) else {
+        return json_blob(r#"{"error":"invalid owner/mint pointer or length"}"#);
+    };
+    let (Ok(owner), Ok(mint)) = (
+        std::str::from_utf8(owner_bytes),
+        std::str::from_utf8(mint_bytes),
+    ) else {
+        return json_blob(r#"{"error":"owner and mint must be UTF-8 Base58 text"}"#);
+    };
+    json_blob(&solana_ata_json(owner, mint))
 }
 
 /// Multiply a public key by a scalar: `k * P`.
@@ -2544,5 +2656,94 @@ mod tests {
             OK
         );
         assert!(session.error.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod solana_ata_tests {
+    use super::*;
+
+    const OWNER_A: &str = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
+    const OWNER_B: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+    const USDC: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const USDT: &str = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+
+    fn reply(owner: &str, mint: &str) -> serde_json::Value {
+        serde_json::from_str(&solana_ata_json(owner, mint)).expect("reply must be valid JSON")
+    }
+
+    fn address(owner: &str, mint: &str) -> String {
+        reply(owner, mint)["address"]
+            .as_str()
+            .expect("address field")
+            .to_owned()
+    }
+
+    /// Ground truth computed with `@solana/web3.js` and `@solana/spl-token`;
+    /// see `openspec/changes/solana-token-accounts/design.md` D1.
+    #[test]
+    fn derives_the_web3_js_vectors() {
+        assert_eq!(
+            address(OWNER_A, USDC),
+            "FzbcyEZ9m8xjtergWgWDq7mfPoHEbboBF791B6cTpzbq"
+        );
+        assert_eq!(
+            address(OWNER_A, USDT),
+            "CyBjGpte4Npi5zNkdtWumPxVW4kpMR8BuFSbA587xZES"
+        );
+        assert_eq!(
+            address(OWNER_B, USDC),
+            "FGETo8T8wMcN2wCjav8VK6eh3dLk63evNDPxzLSJra8B"
+        );
+        assert_eq!(
+            address(OWNER_B, USDT),
+            "TB5FCqbNsnuLQgEjUuPaT9qtVPTT4U1A8rvi7qzEj2M"
+        );
+    }
+
+    #[test]
+    fn malformed_base58_returns_an_error_object() {
+        let value = reply("not base58 0OIl", USDC);
+        assert!(value.get("address").is_none());
+        let error = value["error"].as_str().expect("error field");
+        assert!(
+            error.contains("Invalid Base58 string"),
+            "unexpected error: {error}"
+        );
+
+        let value = reply(OWNER_A, "0");
+        assert!(value["error"].as_str().unwrap().contains("Base58"));
+    }
+
+    #[test]
+    fn wrong_length_is_an_error_not_a_panic() {
+        let value = reply("1", USDC);
+        let error = value["error"].as_str().expect("error field");
+        assert!(error.contains("owner must be 32 bytes"), "error: {error}");
+
+        let long = bs58::encode(vec![1u8; 33]).into_string();
+        let error = reply(OWNER_A, &long)["error"]
+            .as_str()
+            .expect("error field")
+            .to_owned();
+        assert!(error.contains("mint must be 32 bytes"), "error: {error}");
+    }
+
+    #[test]
+    fn program_id_constants_decode_to_32_bytes() {
+        assert_eq!(
+            solana_public_key(TOKEN_PROGRAM_ID, "token").unwrap().len(),
+            32
+        );
+        assert_eq!(solana_public_key(ATA_PROGRAM_ID, "ata").unwrap().len(), 32);
+    }
+
+    #[test]
+    fn json_escape_keeps_the_reply_parseable() {
+        let text = r#"quo"te\back"#;
+        let escaped = json_escape(text);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&format!(r#"{{"error":"{escaped}"}}"#)).expect("escaped reply");
+        assert_eq!(parsed["error"], text);
     }
 }
