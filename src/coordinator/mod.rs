@@ -397,11 +397,15 @@ struct App {
     tronscan_agent: ureq::Agent,
     tron_limiter: Arc<tron_cache::Limiter>,
     tron_cache: Arc<tron_cache::Cache>,
-    /// Optional relay provider overrides. `None` uses the SSOT provider list
-    /// for the requested chain. Set at startup for local integration tests and
-    /// dedicated relay deployments; a request can never pick the URL.
-    relay_evm_url: Option<String>,
+    /// Optional relay provider overrides. Empty/`None` uses the SSOT provider
+    /// list for the requested chain. Set at startup for local integration
+    /// tests and dedicated relay deployments; a request can never pick the URL.
+    relay_evm_urls: Vec<String>,
     relay_tron_url: Option<String>,
+    /// Dedicated in-flight gate for the relay. A saturated TronScan gate must
+    /// not turn an EVM relay into a 502, and relay traffic must not starve the
+    /// public TRON lookups.
+    relay_limiter: Arc<tron_cache::Limiter>,
     /// Paid-download orders, when `ORDERS_CONFIG` is set. `None` keeps the
     /// order routes answering `503` on coordinator-only servers and tests.
     orders: Option<Arc<orders::Orders>>,
@@ -708,7 +712,7 @@ fn spawn_inner(
 /// come from a request.
 #[derive(Clone, Debug, Default)]
 struct RelayOverrides {
-    evm_url: Option<String>,
+    evm_urls: Vec<String>,
     tron_url: Option<String>,
 }
 
@@ -719,7 +723,7 @@ pub fn spawn_with_relay_overrides(
     bind: &str,
     state_path: &Path,
     token: String,
-    evm_url: Option<String>,
+    evm_urls: Vec<String>,
     tron_url: Option<String>,
 ) -> Result<ServerHandle, String> {
     spawn_inner_with_relay(
@@ -729,7 +733,7 @@ pub fn spawn_with_relay_overrides(
         Clients::default(),
         ServerOptions::default(),
         None,
-        RelayOverrides { evm_url, tron_url },
+        RelayOverrides { evm_urls, tron_url },
     )
 }
 
@@ -811,8 +815,9 @@ fn spawn_inner_with_relay(
         tronscan_agent: tronscan_agent(),
         tron_limiter: Arc::new(tron_cache::Limiter::default()),
         tron_cache: Arc::new(tron_cache::Cache::default()),
-        relay_evm_url: relay.evm_url,
+        relay_evm_urls: relay.evm_urls,
         relay_tron_url: relay.tron_url,
+        relay_limiter: Arc::new(tron_cache::Limiter::default()),
         orders,
         telegram: Arc::new(crate::monitor::notify::TelegramConfig::from_env()),
         admin_auth,
@@ -5937,10 +5942,13 @@ fn relay_raw_digits(raw: &str) -> Option<&str> {
     Some(digits)
 }
 
-/// Forward an EVM signed transaction through `eth_sendRawTransaction`. The
-/// providers are tried in SSOT order; a provider that answers a JSON-RPC error
-/// or an HTTP error is not the end of the list, but the last answer is returned
-/// verbatim when every provider failed.
+/// Forward an EVM signed transaction through `eth_sendRawTransaction`.
+///
+/// A signed transaction may already be in the mempool after the first attempt,
+/// so the same bytes are forwarded to another provider only on a transport or
+/// HTTP failure with no JSON-RPC answer. A JSON-RPC error (`already known`,
+/// `nonce too low`, revert, ...) is the provider's final verdict: it is
+/// returned verbatim and never re-broadcast.
 fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
     let payload = json!({
         "jsonrpc": "2.0",
@@ -5949,12 +5957,13 @@ fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
         "params": [format!("0x{digits}")],
     })
     .to_string();
-    let urls: Vec<String> = match app.relay_evm_url.as_deref() {
-        Some(url) => vec![url.to_string()],
-        None => relay_providers(slug)
+    let urls: Vec<String> = if app.relay_evm_urls.is_empty() {
+        relay_providers(slug)
             .iter()
             .map(|(_, url, _)| (*url).to_string())
-            .collect(),
+            .collect()
+    } else {
+        app.relay_evm_urls.clone()
     };
     if urls.is_empty() {
         return respond_json(request, 501, &json!({ "error": "no provider" }));
@@ -5963,7 +5972,7 @@ fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
     for url in urls {
         let reply = provider_http(
             &app.tronscan_agent,
-            &app.tron_limiter,
+            &app.relay_limiter,
             "POST",
             &url,
             &[("Accept", "application/json")],
@@ -5973,6 +5982,9 @@ fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
         match reply {
             Ok(reply) if rpc_reply_accepted(&reply) => {
                 return respond_provider_verbatim(request, 200, &reply.body);
+            }
+            Ok(reply) if rpc_reply_is_final_error(&reply) => {
+                return respond_provider_verbatim(request, 502, &reply.body);
             }
             Ok(reply) => last = Some(reply),
             Err(_) => continue,
@@ -5986,6 +5998,8 @@ fn relay_evm(app: &App, request: Request, slug: &str, digits: &str) {
 
 /// Forward a TRON signed transaction through `wallet/broadcasthex` on the
 /// chain's first SSOT provider (TronGrid on mainnet, Nile on the testnet).
+/// Exactly one broadcast is attempted: any error, transport or provider, is
+/// final because the transaction may already be on the network.
 fn relay_tron(app: &App, request: Request, slug: &str, digits: &str) {
     let base = match app.relay_tron_url.as_deref() {
         Some(url) => url.to_string(),
@@ -5998,7 +6012,7 @@ fn relay_tron(app: &App, request: Request, slug: &str, digits: &str) {
     let payload = json!({ "transaction": digits }).to_string();
     match provider_http(
         &app.tronscan_agent,
-        &app.tron_limiter,
+        &app.relay_limiter,
         "POST",
         &url,
         &[("Accept", "application/json")],
@@ -6022,6 +6036,20 @@ fn rpc_reply_accepted(reply: &ProviderReply) -> bool {
     serde_json::from_str::<Value>(&reply.body)
         .map(|value| value.get("error").is_none() && value.get("result").is_some())
         .unwrap_or(false)
+}
+
+/// A provider's JSON-RPC error is final: the node saw the signed bytes and
+/// answered (`already known`, `nonce too low`, revert, ...). Re-sending them to
+/// another provider could double-broadcast, so the caller must stop here.
+///
+/// An HTTP error without a JSON-RPC body (502 from a gateway, an HTML page) is
+/// not final and may be retried on the next provider.
+fn rpc_reply_is_final_error(reply: &ProviderReply) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(&reply.body) else {
+        return false;
+    };
+    let has_error = value.get("error").is_some_and(|error| !error.is_null());
+    has_error && (value.get("jsonrpc").is_some() || (200..300).contains(&reply.status))
 }
 
 /// TronGrid accepts a broadcast with `{"result": true}`; anything else is a
@@ -7230,6 +7258,36 @@ mod tests {
             503
         );
         assert_eq!(capacity_rejection_status("/", false), 503);
+    }
+
+    #[test]
+    fn relay_limiter_is_independent_of_the_tron_scan_gate() {
+        let path = temp_state("relay-limiter");
+        let handle = spawn("127.0.0.1:0", &path, "relay-limiter-token".to_string()).expect("spawn");
+        assert!(
+            !Arc::ptr_eq(&handle.app.tron_limiter, &handle.app.relay_limiter),
+            "the relay must own a limiter separate from the TronScan gate"
+        );
+        // Exhaust the TronScan gate; the relay bucket must still hand out a
+        // slot, so a busy TRON monitor cannot turn an EVM relay into a 502.
+        let held: Vec<_> = (0..tron_cache::MAX_IN_FLIGHT)
+            .map(|_| {
+                handle
+                    .app
+                    .tron_limiter
+                    .acquire()
+                    .expect("a free TronScan slot")
+            })
+            .collect();
+        let relay_slot = handle
+            .app
+            .relay_limiter
+            .acquire()
+            .expect("a free relay slot");
+        drop(relay_slot);
+        drop(held);
+        handle.shutdown();
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
