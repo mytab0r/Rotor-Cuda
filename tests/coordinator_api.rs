@@ -15,7 +15,7 @@ use rotor::coordinator::client::CoordinatorClient;
 use rotor::coordinator::orders::{Orders, OrdersConfig};
 use rotor::coordinator::{
     Clients, ServerOptions, spawn, spawn_with_clients, spawn_with_monitor_options,
-    spawn_with_options,
+    spawn_with_options, spawn_with_relay_overrides,
 };
 use rotor::monitor::store::MonitorStore;
 use rotor::scalar::Scalar;
@@ -3936,4 +3936,302 @@ fn coordinator_modules_import_shared_crates_not_desktop_modules() {
             );
         }
     }
+}
+
+/// Minimal provider used by the relay tests. It records every request line
+/// and JSON body, and answers either an acceptance or a provider rejection
+/// depending on the `reject` flag.
+struct MockRelay {
+    base: String,
+    records: Arc<Mutex<Vec<(String, String)>>>,
+    reject: Arc<AtomicUsize>,
+}
+
+impl MockRelay {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock relay");
+        let addr = listener.local_addr().expect("mock relay address");
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let reject = Arc::new(AtomicUsize::new(0));
+        let records_thread = Arc::clone(&records);
+        let reject_thread = Arc::clone(&reject);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 1024];
+                let header_end = loop {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                    if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        break Some(position);
+                    }
+                    if raw.len() > 64 * 1024 {
+                        break None;
+                    }
+                };
+                let Some(header_end) = header_end else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+                let content_length = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(field, _)| field.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let body_start = header_end + 4;
+                while raw.len() < body_start + content_length {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                }
+                let body_end = (body_start + content_length).min(raw.len());
+                let body = String::from_utf8_lossy(&raw[body_start..body_end]).into_owned();
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                records_thread.lock().unwrap().push((path.clone(), body));
+                let rejecting = reject_thread.load(Ordering::SeqCst) != 0;
+                let payload = if path.starts_with("/wallet/broadcasthex") {
+                    if rejecting {
+                        r#"{"result":false,"code":"CONTRACT_VALIDATE_ERROR","message":"Validate signature error"}"#
+                    } else {
+                        r#"{"result":true,"txid":"ab12"}"#
+                    }
+                } else if rejecting {
+                    r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#
+                } else {
+                    r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(payload.as_bytes());
+            }
+        });
+        Self {
+            base: format!("http://{addr}"),
+            records,
+            reject,
+        }
+    }
+
+    fn reject(&self) {
+        self.reject.store(1, Ordering::SeqCst);
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.records.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn relay_rejects_unknown_and_unsupported_chains() {
+    let state = TempState::new("relay-chain");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/not-a-chain",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unknown chain"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/bitcoin",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unsupported chain"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_rejects_a_body_over_200_kb() {
+    let state = TempState::new("relay-oversize");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let raw_hex = "ab".repeat(110_000);
+    let body = json!({ "raw": format!("0x{raw_hex}") }).to_string();
+    let (status, _, response) = raw(addr, "POST", "/api/v1/relay/ethereum", None, Some(&body));
+    assert_eq!(status, 413, "{response}");
+    assert!(response.contains("200 KB"), "{response}");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_is_rate_limited_per_ip() {
+    let state = TempState::new("relay-rate");
+    let handle = spawn("127.0.0.1:0", state.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let mut limited = None;
+    for _ in 0..80 {
+        let (status, headers, _) = raw(addr, "POST", "/api/v1/relay/not-a-chain", None, Some("{}"));
+        if status == 429 {
+            limited = Some(headers);
+            break;
+        }
+        assert_eq!(status, 400, "an unknown chain must stay a named 400");
+    }
+    let headers = limited.expect("the relay must hit the public per-IP limiter");
+    assert!(
+        headers.to_ascii_lowercase().contains("retry-after: 1"),
+        "429 must carry Retry-After: {headers}"
+    );
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_forwards_evm_bytes_to_eth_send_raw_transaction() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-evm");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        Some(mock.base.clone()),
+        None,
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    // Bare hex is accepted and normalized to the 0x form EVM expects.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"deadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("0xaccepted"), "{body}");
+
+    // The 0x form passes through unchanged.
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    for (path, body) in requests {
+        assert_eq!(path, "/");
+        let sent: serde_json::Value = serde_json::from_str(&body).expect("JSON-RPC body");
+        assert_eq!(sent["method"], "eth_sendRawTransaction");
+        assert_eq!(sent["params"][0], "0xdeadbeef");
+    }
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_forwards_tron_bytes_to_broadcasthex() {
+    let mock = MockRelay::start();
+    let state = TempState::new("relay-tron");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        None,
+        Some(mock.base.clone()),
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/tron",
+        None,
+        Some(r#"{"raw":"0x0a0b"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"result\":true"), "{body}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].0, "/wallet/broadcasthex");
+    let sent: serde_json::Value = serde_json::from_str(&requests[0].1).expect("TRON body");
+    assert_eq!(sent["transaction"], "0a0b");
+
+    handle.shutdown();
+}
+
+#[test]
+fn relay_surfaces_provider_rejections_without_the_raw_bytes() {
+    let mock = MockRelay::start();
+    mock.reject();
+    let state = TempState::new("relay-reject");
+    let handle = spawn_with_relay_overrides(
+        "127.0.0.1:0",
+        state.path(),
+        TOKEN.to_string(),
+        Some(mock.base.clone()),
+        Some(mock.base.clone()),
+    )
+    .expect("spawn");
+    let addr = handle.addr;
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/ethereum",
+        None,
+        Some(r#"{"raw":"0xdeadbeef"}"#),
+    );
+    assert_eq!(status, 502, "a JSON-RPC error must not be a 200: {body}");
+    assert!(body.contains("nonce too low"), "{body}");
+    assert!(
+        !body.contains("deadbeef"),
+        "raw leaked into the error: {body}"
+    );
+
+    let (status, _, body) = raw(
+        addr,
+        "POST",
+        "/api/v1/relay/tron",
+        None,
+        Some(r#"{"raw":"0x0a0b"}"#),
+    );
+    assert_eq!(status, 502, "a TRON rejection must not be a 200: {body}");
+    assert!(body.contains("CONTRACT_VALIDATE_ERROR"), "{body}");
+    assert!(!body.contains("0a0b"), "raw leaked into the error: {body}");
+
+    handle.shutdown();
 }

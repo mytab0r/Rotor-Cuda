@@ -841,6 +841,16 @@
       "notes": "GET transactions."
     },
     {
+      "pattern": "/api/v1/relay/:chain",
+      "family": "relay-api",
+      "template": "src/coordinator/mod.rs#relay_signed_transaction",
+      "renderer": "api",
+      "data_sources": ["data/chains.json", "data/providers.json", "src/coordinator/mod.rs"],
+      "auth": "public",
+      "status": "live",
+      "notes": "POST already-signed bytes for an SSOT EVM/TRON chain; 200 KB cap, per-IP limit, provider answer verbatim, nothing signed or stored."
+    },
+    {
       "pattern": "/api/v1/register",
       "family": "public-api",
       "template": "src/coordinator/mod.rs#handle",
