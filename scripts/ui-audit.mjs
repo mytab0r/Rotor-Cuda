@@ -6647,7 +6647,11 @@ async function main() {
       // are already fixed (and passes ones that are not). Fail loud instead.
       const newestSource = (dir) => readdirSync(dir, { recursive: true })
         .reduce((newest, entry) => {
-          const full = path.join(dir, typeof entry === "string" ? entry : entry.name);
+          const name = typeof entry === "string" ? entry : entry.name;
+          // Tests are not embedded into the coordinator: a test edit cannot
+          // make the served assets stale.
+          if (/-test\.(?:mjs|js)$|\.test\.(?:mjs|js)$/.test(name)) return newest;
+          const full = path.join(dir, name);
           try {
             return Math.max(newest, statSync(full).mtimeMs);
           } catch {
