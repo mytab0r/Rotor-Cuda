@@ -940,7 +940,15 @@
     },
     {
       "id": "table-row-density",
-      "rule": "On a >=1024px fine pointer key-page rows are 40-44 high (56 when expanded) and directory rows are 40-96; touch keeps the 44px floor.",
+      "rule": "On a >=1024px fine pointer key-page rows are 40-44 high (56 when expanded or stacked) and directory rows are 40-96; touch keeps the 44px floor.",
+      "batch": "density",
+      "implemented_in": "scripts/ui-audit.mjs",
+      "doc_anchor": "docs/design-system/DESIGN-SYSTEM.md#8-gate-coverage",
+      "status": "implemented"
+    },
+    {
+      "id": "key-row-stacked-tokens",
+      "rule": "A synthetic stablecoin line inside a key-page balance cell keeps the row in the 40-56px band, the token line at most 20px high (one line), both token spans rendered, and the page with no horizontal overflow.",
       "batch": "density",
       "implemented_in": "scripts/ui-audit.mjs",
       "doc_anchor": "docs/design-system/DESIGN-SYSTEM.md#8-gate-coverage",

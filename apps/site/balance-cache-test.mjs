@@ -5,6 +5,9 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const cache = require("./balance-cache.js");
+// amount.js attaches `RotorAmount` to globalThis; appendTokenSpans formats
+// through it, exactly as the pages do.
+require("./amount.js");
 
 let failed = 0;
 function test(name, fn) {
@@ -25,6 +28,43 @@ function test(name, fn) {
 }
 
 const NOW = 1700000000000;
+
+/* Minimal DOM and line stubs: appendTokenSpans only needs createElement and
+ * appendChild, so the real browser renderer can be exercised under Node. */
+function tokenLine() {
+  return {
+    children: [],
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+  };
+}
+
+function withDocumentStub(fn) {
+  const previous = globalThis.document;
+  globalThis.document = {
+    createElement(tagName) {
+      return {
+        tagName,
+        className: "",
+        textContent: "",
+        title: "",
+        children: [],
+        appendChild(child) {
+          this.children.push(child);
+          return child;
+        },
+      };
+    },
+  };
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
 
 const tests = [
   test("cache key includes provider, chain and address", () => {
@@ -413,6 +453,116 @@ const tests = [
       cache.parseSochainBalance({ status: "success", data: { confirmed: "-1", unconfirmed: "0" } }),
       null,
     );
+  }),
+
+  test("balanceOf calldata is the selector plus the 20-byte address, left-padded", () => {
+    assert.equal(
+      cache.evmBalanceOfData("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"),
+      "0x70a08231" + "0".repeat(24) + "7e5f4552091a69125d5dfcb7b8c2659029395bdf",
+    );
+    assert.throws(() => cache.evmBalanceOfData("0x1234"), /20 bytes/);
+  }),
+
+  test("a 32-byte uint256 decodes exactly, a zero word is zero, junk is null", () => {
+    assert.equal(cache.parseUint256("0x" + "0".repeat(56) + "75bcd15"), "123456789");
+    assert.equal(cache.parseUint256("0x" + "0".repeat(64)), "0");
+    assert.equal(
+      cache.parseUint256("0x" + "f".repeat(64)),
+      "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    );
+    assert.equal(cache.parseUint256("0x" + "f".repeat(65)), null);
+    assert.equal(cache.parseUint256("0xzz"), null);
+    assert.equal(cache.parseUint256(null), null);
+  }),
+
+  test("Solana token accounts decode to raw and display amounts", () => {
+    const body = {
+      result: {
+        value: [
+          { account: { data: { parsed: { info: { tokenAmount: { amount: "1250000", uiAmountString: "1.25" } } } } } },
+          { account: { data: { parsed: { info: { tokenAmount: { amount: "0", uiAmountString: "0" } } } } } },
+        ],
+      },
+    };
+    assert.deepEqual(cache.parseSolanaTokenAccounts(body), [
+      { amount: "1250000", uiAmountString: "1.25" },
+      { amount: "0", uiAmountString: "0" },
+    ]);
+    assert.equal(cache.parseSolanaTokenAccounts({ result: { value: "no" } }), null);
+    assert.equal(cache.parseSolanaTokenAccounts(null), null);
+  }),
+
+  test("TRON constant and TonAPI jetton bodies decode to raw units", () => {
+    assert.equal(
+      cache.parseTronConstant({ constant_result: ["0x" + "0".repeat(56) + "4c4b40"] }),
+      "5000000",
+    );
+    assert.equal(cache.parseTronConstant({ constant_result: [] }), null);
+    assert.equal(cache.parseTronConstant({ error: "x" }), null);
+    assert.equal(cache.parseTonJettonBalance({ balance: "10000000" }), "10000000");
+    assert.equal(cache.parseTonJettonBalance({ balance: "lots" }), null);
+    assert.equal(cache.parseTonJettonBalance({ balance: "1", error: "x" }), null);
+  }),
+
+  test("positiveTokens keeps only non-zero stablecoin entries", () => {
+    const value = {
+      tokens: [
+        { symbol: "USDT", amount: "10000000", decimals: 6 },
+        { symbol: "USDC", amount: "0", decimals: 6 },
+        { symbol: "DAI", amount: "bad", decimals: 6 },
+        { symbol: "TUSD", error: "unavailable", decimals: 6 },
+      ],
+    };
+    assert.deepEqual(cache.positiveTokens(value).map((token) => token.symbol), ["USDT"]);
+    assert.deepEqual(cache.positiveTokens({}), []);
+  }),
+
+  test("appendTokenSpans prints a funded stablecoin as one span", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [{ symbol: "USDT", amount: "12500000", decimals: 6 }],
+      });
+      assert.equal(line.children.length, 1);
+      assert.equal(line.children[0].className, "bal token has-balance");
+      assert.equal(line.children[0].textContent, "12.5 USDT");
+    });
+  }),
+
+  test("appendTokenSpans prints nothing for a zero amount", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [
+          { symbol: "USDC", amount: "0", decimals: 6 },
+          { symbol: "USDT", amount: null, decimals: 6 },
+        ],
+      });
+      assert.equal(line.children.length, 0);
+    });
+  }),
+
+  test("appendTokenSpans names a failed token read", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [{ symbol: "DAI", error: "unexpected response", decimals: 18 }],
+      });
+      assert.equal(line.children.length, 1);
+      assert.equal(line.children[0].className, "token err");
+      assert.equal(line.children[0].textContent, "DAI unavailable");
+      assert.equal(line.children[0].title, "unexpected response");
+    });
+  }),
+
+  test("appendTokenSpans tolerates null and malformed token amounts", () => {
+    withDocumentStub(() => {
+      const line = tokenLine();
+      cache.appendTokenSpans(line, {
+        tokens: [null, { symbol: "USDT", amount: "junk", decimals: 6 }],
+      });
+      assert.equal(line.children.length, 0);
+    });
   }),
 ];
 

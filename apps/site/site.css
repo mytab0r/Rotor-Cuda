@@ -2440,6 +2440,24 @@ details.key-help > summary:focus-visible { outline: 2px solid var(--signal); out
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Stablecoin sums take their own line under the native balance. Only this
+ * line is nowrap: the amounts are short, and the native line above keeps the
+ * existing wrap behaviour so the status column never widens. */
+.key-balance-tokens {
+  flex-basis: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 2px var(--space-2);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+/* A stablecoin second line is the sanctioned two-line key row: the directory's
+ * 56px band, never the 49px in-between a wrapped one-line cell produced. */
+.key-addr-tbl tbody tr.has-tokens td { height: 56px; }
 .key-addr-tbl .key-balance.ok { color: var(--ok); }
 .key-addr-tbl .key-balance.err { color: var(--err); }
 .key-addr-tbl .key-balance.active { color: var(--warn); }
@@ -2782,6 +2800,7 @@ details.key-help > summary:focus-visible { outline: 2px solid var(--signal); out
 .balance-info .recv { color: var(--muted); }
 .balance-info .tx.has-tx,
 .balance-info .recv.has-recv { color: var(--text-2); }
+.balance-info .token.err { color: var(--state-err); font-weight: 600; }
 .balance-info .badge { font-variant-numeric: tabular-nums; }
 .balance-info .badge.has-tx {
   color: var(--text);
@@ -4683,6 +4702,13 @@ a.button.primary,
     content: "";
     position: absolute;
     inset: calc((var(--control-h-lg) - var(--control-h-sm)) / -2);
+  }
+  /* A failed balance carries a 28px retry control beside the "!" text; the
+   * cell's padding plus the table border makes that row 45px. One pixel of
+   * negative block margin keeps the error row inside the same 40-44px band as
+   * every other key row without changing the control's size or hit area. */
+  .key-addr-tbl .key-balance.err {
+    margin-block: -1px;
   }
   .row-actions { gap: var(--space-4); }
   .row-actions,

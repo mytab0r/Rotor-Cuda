@@ -32,6 +32,17 @@
     return root.RotorBalanceCache || null;
   }
 
+  /* The stablecoin list comes from the chain SSOT, never from a page. */
+  function tokensForChain(chainSlug) {
+    var chains = root.RotorChains;
+    var chain = chains && chains.bySlug ? chains.bySlug[chainSlug] : null;
+    return chain && Array.isArray(chain.tokens) ? chain.tokens : [];
+  }
+
+  function tokenEntry(token) {
+    return { symbol: token.symbol, decimals: token.decimals };
+  }
+
   function uniqueAddresses(addresses) {
     var out = [];
     (addresses || []).forEach(function (address) {
@@ -88,9 +99,10 @@
     return { values: values, errors: errors };
   }
 
-  /* One JSON-RPC batch for the balances and a best-effort second batch for the
-   * nonces (which only marks the row active). */
-  async function evmProvider(meta, addresses) {
+  /* One JSON-RPC batch for the balances and the stablecoin `balanceOf` reads
+   * (one eth_call per token per address, so a token read adds no HTTP
+   * request), plus a best-effort second batch for the nonces. */
+  async function evmProvider(meta, addresses, options) {
     var values = {};
     var errors = {};
     var entry = providers().first(meta.chain);
@@ -98,9 +110,30 @@
     var rpc = entry.url;
     var unique = uniqueAddresses(addresses);
     if (!unique.length) return { values: values, errors: errors };
+    /* A consumer that only reads the native balance (the wallet asset table)
+     * opts out: the stablecoin reads must never delay or fail that value. */
+    var tokens = options && options.tokens === false ? [] : tokensForChain(meta.chain);
+    var codec = cacheApi();
     var payload = unique.map(function (address, index) {
       return { jsonrpc: '2.0', id: index + 1, method: 'eth_getBalance', params: [address, 'latest'] };
     });
+    var tokenCalls = [];
+    var nextId = unique.length + 1;
+    if (codec && typeof codec.evmBalanceOfData === 'function') {
+      unique.forEach(function (address) {
+        tokens.forEach(function (token) {
+          var id = nextId;
+          nextId += 1;
+          payload.push({
+            jsonrpc: '2.0',
+            id: id,
+            method: 'eth_call',
+            params: [{ to: token.address, data: codec.evmBalanceOfData(address) }, 'latest']
+          });
+          tokenCalls.push({ address: address, token: token, id: id });
+        });
+      });
+    }
     var list = await requestJson(rpc, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -119,6 +152,25 @@
         return;
       }
       values[address] = { balance: BigInt(item.result).toString() };
+    });
+    /* A token read that fails sets that token's error only; the native
+     * balance and the other token stay exactly as read. */
+    tokenCalls.forEach(function (call) {
+      var value = values[call.address];
+      if (!value) return;
+      var token = tokenEntry(call.token);
+      var item = byId[call.id];
+      if (!item || item.error || typeof item.result !== 'string') {
+        token.error = item && item.error && item.error.message
+          ? item.error.message
+          : 'unexpected response';
+      } else {
+        var amount = codec.parseUint256(item.result);
+        if (amount === null) token.error = 'unexpected response';
+        else token.amount = amount;
+      }
+      if (!value.tokens) value.tokens = [];
+      value.tokens.push(token);
     });
     /* Optional second batch: one eth_getTransactionCount per unique address.
      * It only feeds the "Active" summary counter, so any failure (network,
@@ -160,7 +212,111 @@
     };
   }
 
-  async function solanaProvider(addresses) {
+  /* One JSON-RPC batch carries the stablecoin reads for the whole page: one
+   * `getTokenAccountsByOwner` per address per mint, never one HTTP request
+   * per row. */
+  function solanaTokenBatch(unique, tokens) {
+    var body = [];
+    var calls = [];
+    unique.forEach(function (address) {
+      tokens.forEach(function (token, tokenIndex) {
+        var id = body.length + 1;
+        body.push({
+          jsonrpc: '2.0',
+          id: id,
+          method: 'getTokenAccountsByOwner',
+          params: [address, { mint: token.address }, { encoding: 'jsonParsed', commitment: 'confirmed' }]
+        });
+        calls.push({ address: address, token: token, tokenIndex: tokenIndex, id: id });
+      });
+    });
+    return { body: body, calls: calls };
+  }
+
+  /* `uiAmountString` is the provider's decimal string; RotorAmount parses it
+   * exactly. The raw `amount` is the fallback for a body without it. */
+  function solanaTokenAmount(item, decimals, codec) {
+    var amounts = codec && typeof codec.parseSolanaTokenAccounts === 'function'
+      ? codec.parseSolanaTokenAccounts(item)
+      : null;
+    if (!amounts) return null;
+    var amountApi = root.RotorAmount;
+    var total = 0n;
+    for (var index = 0; index < amounts.length; index += 1) {
+      var part = amounts[index];
+      if (!part) return null;
+      var added = false;
+      if (part.uiAmountString !== null && amountApi && typeof amountApi.parseUnits === 'function') {
+        try {
+          total += amountApi.parseUnits(part.uiAmountString, decimals);
+          added = true;
+        } catch (err) {
+          added = false;
+        }
+      }
+      if (!added && part.amount !== null) {
+        try {
+          total += BigInt(part.amount);
+          added = true;
+        } catch (err) {
+          added = false;
+        }
+      }
+      if (!added) return null;
+    }
+    return total.toString();
+  }
+
+  async function solanaTokenReads(urls, unique, tokens) {
+    var codec = cacheApi();
+    var batch = solanaTokenBatch(unique, tokens);
+    var results = {};
+    unique.forEach(function (address) {
+      results[address] = tokens.map(tokenEntry);
+    });
+    var items = null;
+    var lastError = null;
+    for (var index = 0; index < urls.length; index += 1) {
+      try {
+        var data = await requestJson(urls[index], {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(batch.body)
+        });
+        items = Array.isArray(data) ? data : [data];
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    if (!items) {
+      var message = errorMessage(lastError);
+      unique.forEach(function (address) {
+        results[address].forEach(function (token) { token.error = message; });
+      });
+      return results;
+    }
+    var byId = {};
+    items.forEach(function (item) {
+      if (item && item.id !== undefined) byId[item.id] = item;
+    });
+    batch.calls.forEach(function (call) {
+      var entry = results[call.address][call.tokenIndex];
+      var item = byId[call.id];
+      if (!item || item.error) {
+        entry.error = item && item.error && item.error.message
+          ? item.error.message
+          : 'unexpected response';
+        return;
+      }
+      var amount = solanaTokenAmount(item, call.token.decimals, codec);
+      if (amount === null) entry.error = 'unexpected response';
+      else entry.amount = amount;
+    });
+    return results;
+  }
+
+  async function solanaProvider(addresses, options) {
     var values = {};
     var unique = uniqueAddresses(addresses);
     if (!unique.length) return { values: values, errors: {} };
@@ -189,6 +345,13 @@
     unique.forEach(function (address, index) {
       values[address] = { balance: amounts[index] || '0' };
     });
+    var tokens = options && options.tokens === false ? [] : tokensForChain('solana');
+    if (tokens.length && cacheApi()) {
+      var tokenResults = await solanaTokenReads(urls, unique, tokens);
+      unique.forEach(function (address) {
+        if (values[address] && tokenResults[address]) values[address].tokens = tokenResults[address];
+      });
+    }
     return { values: values, errors: {} };
   }
 
@@ -292,6 +455,58 @@
     var data = await response.json();
     var value = tronValue(data);
     if (!value) throw new Error('unexpected response');
+    return value;
+  }
+
+  /* One `triggerconstantcontract` per token, with hex addresses
+   * (`visible:false`), as the wallet's token reads do. The decoder comes from
+   * the shared key tools; without them a token read is an honest error, never
+   * a zero. Used only on the per-address path (at most the five-address
+   * threshold), so a TRON batch cannot turn into N×M requests. */
+  async function tronTokenBalance(address, token) {
+    var tools = root.RotorKeyTools;
+    if (!tools || typeof tools.tronConstantBody !== 'function') {
+      throw new Error('TRON token reads need the shared key tools');
+    }
+    var body = tools.tronConstantBody(address, token.address);
+    var list = (providers().byChain.tron || []).filter(function (provider) {
+      return provider.id === 'trongrid' || provider.id === 'publicnode';
+    });
+    var codec = cacheApi();
+    var lastError = null;
+    for (var index = 0; index < list.length; index += 1) {
+      try {
+        var data = await requestJson(list[index].url + '/wallet/triggerconstantcontract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        var amount = codec && typeof codec.parseTronConstant === 'function'
+          ? codec.parseTronConstant(data)
+          : null;
+        if (amount === null) throw new Error('unexpected response');
+        return amount;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('unexpected response');
+  }
+
+  async function tronBalanceWithTokens(address) {
+    var value = await tronBalance(address);
+    var tokens = tokensForChain('tron');
+    if (!tokens.length) return value;
+    value.tokens = [];
+    for (var index = 0; index < tokens.length; index += 1) {
+      var entry = tokenEntry(tokens[index]);
+      try {
+        entry.amount = await tronTokenBalance(address, tokens[index]);
+      } catch (err) {
+        entry.error = errorMessage(err);
+      }
+      value.tokens.push(entry);
+    }
     return value;
   }
 
@@ -596,15 +811,21 @@
   var FETCHERS = {
     'blockchain.info': function (meta, addresses) { return btcProvider(addresses); },
     'evm': evmProvider,
-    'solana': function (meta, addresses) { return solanaProvider(addresses); },
+    'solana': function (meta, addresses, options) { return solanaProvider(addresses, options); },
     'sui': function (meta, addresses) { return perAddressProvider(addresses, suiBalance); },
-    'tronscan': function (meta, addresses) {
+    'tronscan': function (meta, addresses, options) {
       if (addresses.length > TRON_BATCH_THRESHOLD) {
+        /* The coordinator batch route answers native balances only (no
+         * contract argument), so a large page stays native-only: adding the
+         * tokens here would be one request per address per token. */
         return tronBatchProvider(addresses).then(function (batch) {
           return batch || perAddressProvider(addresses, tronBalance);
         });
       }
-      return perAddressProvider(addresses, tronBalance);
+      return perAddressProvider(
+        addresses,
+        options && options.tokens === false ? tronBalance : tronBalanceWithTokens
+      );
     },
     'xrpscan': function (meta, addresses) { return perAddressProvider(addresses, xrpBalance); },
     'toncenter': function (meta, addresses) { return perAddressProvider(addresses, tonCenterBalance); },
@@ -648,11 +869,13 @@
     return null;
   }
 
-  function fetchProvider(meta, addresses) {
+  /* `options.tokens === false` keeps a native-only read (the wallet asset
+   * table) free of the stablecoin calls; every other consumer keeps them. */
+  function fetchProvider(meta, addresses, options) {
     if (!meta || !supportsProvider(meta.provider)) {
       return Promise.resolve({ values: {}, errors: {} });
     }
-    return FETCHERS[meta.provider](meta, addresses || []);
+    return FETCHERS[meta.provider](meta, addresses || [], options || {});
   }
 
   return {
@@ -664,7 +887,9 @@
     metaFor: metaFor,
     fetchProvider: fetchProvider,
     uniqueAddresses: uniqueAddresses,
+    tokensForChain: tokensForChain,
     solanaBatchBody: solanaBatchBody,
+    solanaTokenBatch: solanaTokenBatch,
     haskoinBatchUrl: haskoinBatchUrl,
     blockcypherDogeBatchUrl: blockcypherDogeBatchUrl,
     parseTonApiAccounts: parseTonApiAccounts,

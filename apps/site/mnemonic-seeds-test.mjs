@@ -14,6 +14,7 @@ require("./chains.generated.js");
 require("./amount.js");
 require("./balance-cache.js");
 require("./balance-providers.js");
+require("./key-tools.js");
 const providers = globalThis.RotorBalanceProviders;
 const scriptPath = fileURLToPath(new URL("./mnemonic-seeds.js", import.meta.url));
 const browsePath = fileURLToPath(new URL("./browse.js", import.meta.url));
@@ -928,6 +929,223 @@ test("balance-state-attribute: the detector catches a removed browse state write
   assert(
     problems.some((problem) => problem.includes("browse.js:renderGroup")),
     `mutation must fail the detector, got: ${problems.join("; ")}`
+  );
+});
+
+test("stablecoin-evm-batch: token calls join the balance batch and a token error never clears the native balance", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const word = (value) => "0x" + BigInt(value).toString(16).padStart(64, "0");
+  const ethereum = globalThis.RotorChains.bySlug.ethereum;
+  const usdt = ethereum.tokens.find((token) => token.symbol === "USDT");
+  const usdc = ethereum.tokens.find((token) => token.symbol === "USDC");
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (!Array.isArray(body)) return response([]);
+    return response(body.map((item) => {
+      if (item.method === "eth_getBalance") return { jsonrpc: "2.0", id: item.id, result: "0x0" };
+      if (item.method === "eth_getTransactionCount") return { jsonrpc: "2.0", id: item.id, result: "0x0" };
+      if (item.method === "eth_call") {
+        if (item.params[0].to.toLowerCase() === usdt.address.toLowerCase()) {
+          return { jsonrpc: "2.0", id: item.id, result: word(10000000) };
+        }
+        return { jsonrpc: "2.0", id: item.id, error: { message: "execution reverted" } };
+      }
+      return { jsonrpc: "2.0", id: item.id, result: "0x0" };
+    }));
+  };
+  try {
+    const address = "0x1111111111111111111111111111111111111111";
+    const result = await providers.fetchProvider(api.providerMetaFor("ethereum"), [address]);
+    assertEqual(requests.length, 2, "one balance+token batch plus the pre-existing nonce batch");
+    assertEqual(requests[0].length, 3, "balance and both token calls share one JSON-RPC batch");
+    const value = result.values[address];
+    assertEqual(value.balance, "0", "a token-only address keeps its native zero");
+    assertEqual(value.tokens.length, 2, "both stablecoins report");
+    const usdtEntry = value.tokens.find((token) => token.symbol === "USDT");
+    const usdcEntry = value.tokens.find((token) => token.symbol === "USDC");
+    assertEqual(usdtEntry.amount, "10000000", "USDT balanceOf decodes from the 32-byte word");
+    assertEqual(usdtEntry.error, undefined, "a good token read has no error");
+    assertEqual(usdcEntry.error, "execution reverted", "a failed token keeps its own error");
+    assertEqual(usdcEntry.amount, undefined, "a failed token is never reported as zero");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-solana-batch: one token request covers every address and zero accounts are zero", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const solana = globalThis.RotorChains.bySlug.solana;
+  const usdt = solana.tokens.find((token) => token.symbol === "USDT");
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url: String(url), body });
+    if (!Array.isArray(body)) {
+      return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 0 }] } });
+    }
+    return response(body.map((item) => {
+      if (item.params[1].mint === usdt.address) {
+        return {
+          jsonrpc: "2.0",
+          id: item.id,
+          result: {
+            value: [{
+              account: { data: { parsed: { info: { tokenAmount: { amount: "25000000", uiAmountString: "25" } } } } },
+            }],
+          },
+        };
+      }
+      return { jsonrpc: "2.0", id: item.id, result: { value: [] } };
+    }));
+  };
+  try {
+    const result = await providers.fetchProvider(api.providerMetaFor("solana"), ["solAddr"]);
+    assertEqual(requests.length, 2, "one native request plus one token batch");
+    assertEqual(requests[1].body.length, solana.tokens.length, "one token call per mint");
+    const value = result.values.solAddr;
+    assertEqual(value.balance, "0", "native lamports stay zero");
+    const usdtEntry = value.tokens.find((token) => token.symbol === "USDT");
+    const usdcEntry = value.tokens.find((token) => token.symbol === "USDC");
+    assertEqual(usdtEntry.amount, "25000000", "uiAmountString sums to raw units");
+    assertEqual(usdcEntry.amount, "0", "no token account is a real zero");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-tron-per-address: one contract call per token on the small-set path", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const word = (value) => "0x" + BigInt(value).toString(16).padStart(64, "0");
+  const usdtAddress = "41a614f803b6fd780986a42c78ec9c7f77e6ded13c";
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    requests.push(target);
+    if (target.includes("/api/v1/chain/tron/address?")) {
+      return response({ chain: "tron", balance_sun: "1000000", tx_count: 1 });
+    }
+    if (target.endsWith("/wallet/triggerconstantcontract")) {
+      const body = JSON.parse(init.body);
+      assertEqual(body.visible, false, "the contract read is hex-only");
+      assert(/^41[0-9a-f]{40}$/.test(body.owner_address), "owner is the 41-hex form");
+      return response({
+        constant_result: [word(body.contract_address === usdtAddress ? 5000000 : 0)],
+      });
+    }
+    return response({});
+  };
+  try {
+    const address = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+    const result = await providers.fetchProvider(api.providerMetaFor("tron"), [address]);
+    assertEqual(requests.length, 3, "native plus one contract call per token");
+    const value = result.values[address];
+    assertEqual(value.balance, "1000000", "native sun stays intact");
+    const usdtEntry = value.tokens.find((token) => token.symbol === "USDT");
+    assertEqual(usdtEntry.amount, "5000000", "TRON constant_result decodes to raw units");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-tron-batch: a page above the threshold stays native-only, with no per-token fan-out", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const addresses = Array.from({ length: 6 }, (_, index) => `Taddress${index}`);
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    requests.push(target);
+    if (target.endsWith("/api/v1/chain/tron/addresses")) {
+      return response({
+        results: addresses.reduce((out, address) => {
+          out[address] = { chain: "tron", balance_sun: "1", tx_count: 0 };
+          return out;
+        }, {}),
+      });
+    }
+    return response({});
+  };
+  try {
+    const result = await providers.fetchProvider(api.providerMetaFor("tron"), addresses);
+    assertEqual(Object.keys(result.values).length, 6, "the batch resolves every row");
+    assert(
+      requests.every((target) => !target.includes("triggerconstantcontract")),
+      `a TRON batch must not fan out to token calls, got ${requests.join(", ")}`
+    );
+    assert(
+      addresses.every((address) => result.values[address].tokens === undefined),
+      "a batch page keeps native-only rows"
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-opt-out: a native-only read skips every stablecoin call", async () => {
+  const requests = [];
+  const previousFetch = globalThis.fetch;
+  const response = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    requests.push({ url: target, body });
+    if (target.includes("/api/v1/chain/tron/address?")) {
+      return response({ chain: "tron", balance_sun: "1000000", tx_count: 0 });
+    }
+    if (Array.isArray(body)) {
+      return response(body.map((item) => ({ jsonrpc: "2.0", id: item.id, result: "0x0" })));
+    }
+    /* The Solana native read is a single (non-batch) request. */
+    return response({ jsonrpc: "2.0", id: 1, result: { value: [{ lamports: 0 }] } });
+  };
+  try {
+    const tron = await providers.fetchProvider(api.providerMetaFor("tron"), ["Taddress"], { tokens: false });
+    assertEqual(tron.values.Taddress.balance, "1000000", "the native TRON balance still loads");
+    assertEqual(tron.values.Taddress.tokens, undefined, "the wallet read carries no token list");
+    assert(
+      requests.every((request) => !request.url.includes("triggerconstantcontract")),
+      `a native-only TRON read must not fan out to tokens: ${requests.map((request) => request.url).join(", ")}`
+    );
+
+    requests.length = 0;
+    const ethereum = "0x1111111111111111111111111111111111111111";
+    await providers.fetchProvider(api.providerMetaFor("ethereum"), [ethereum], { tokens: false });
+    assertEqual(requests.length, 2, "one balance batch plus the pre-existing nonce batch");
+    assert(
+      requests[0].body.every((item) => item.method !== "eth_call"),
+      "a native-only EVM read has no balanceOf call in the batch"
+    );
+
+    requests.length = 0;
+    await providers.fetchProvider(api.providerMetaFor("solana"), ["solAddr"], { tokens: false });
+    assertEqual(requests.length, 1, "a native-only Solana read makes no token batch");
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("stablecoin-spans: the directory row renders the shared token spans", async () => {
+  /* Source-level pin: the row builder has no DOM in Node, so the call site and
+   * the guard shape are pinned here (the same approach as wallet-swap-test).
+   * Flipping `===` to `!==` in the guard skips the render, and the mutation
+   * test in CI must fail on it. */
+  const source = await readFile(scriptPath, "utf8");
+  const row = functionBody(source, "balanceLine");
+  assert(row, "balanceLine must exist");
+  assert(
+    /appendTokenSpans\(line,\s*value\)/.test(row),
+    "balanceLine must render the stablecoin spans for the row"
+  );
+  const guard = functionBody(source, "appendTokenSpans");
+  assert(guard, "appendTokenSpans must exist");
+  assert(
+    /typeof\s+cacheApi\.appendTokenSpans\s*===\s*['"]function['"]/.test(guard),
+    "the row renderer must call appendTokenSpans when the shared renderer exists"
   );
 });
 

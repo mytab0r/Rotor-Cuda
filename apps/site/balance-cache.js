@@ -1,9 +1,9 @@
 /* Local balance cache policy and storage.
  *
- * Pure TTL/merge/retry codec plus a thin IndexedDB adapter (memory fallback).
- * No DOM access: the pages own all rendering. Only public addresses, balances
- * and transaction counts are stored; private keys and mnemonic phrases never
- * touch this module.
+ * Pure TTL/merge/retry codec plus a thin IndexedDB adapter (memory fallback),
+ * and the one stablecoin-span renderer the key page and both directories
+ * share. Only public addresses, balances and transaction counts are stored;
+ * private keys and mnemonic phrases never touch this module.
  *
  * Provider TTLs (documented contract):
  *   BTC / Bitcoin-family providers  60 s
@@ -11,10 +11,10 @@
  *   TRON and every other provider   60 s
  */
 (function (root, factory) {
-  var api = factory();
+  var api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root && typeof root === 'object') root.RotorBalanceCache = api;
-}(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
   var TTL_MS = { btc: 60000, evm: 30000, other: 60000 };
@@ -116,6 +116,59 @@
     if (!data || typeof data !== 'object' || data.ok === false) return null;
     var amount = atomicAmount(data.result);
     return amount === null ? null : { amount: amount };
+  }
+
+  /* Stablecoin reads. One calldata builder and one uint256 decoder for the
+   * key page and the directory batches, so an EVM token amount is parsed in
+   * one place. A zero word is a real zero; a malformed word returns null and
+   * the caller reports the token as unavailable, never as zero. */
+  function evmBalanceOfData(address) {
+    var text = String(address == null ? '' : address).trim().replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{40}$/.test(text)) {
+      throw new Error('an EVM address is 20 bytes of hex');
+    }
+    return '0x70a08231' + text.toLowerCase().padStart(64, '0');
+  }
+
+  function parseUint256(hex) {
+    if (typeof hex !== 'string') return null;
+    var text = hex.trim().replace(/^0x/i, '');
+    if (!text || !/^[0-9a-fA-F]+$/.test(text) || text.length > 64) return null;
+    return BigInt('0x' + text).toString();
+  }
+
+  /* Solana `getTokenAccountsByOwner` (`jsonParsed`): one entry per token
+   * account, with both the raw integer string and the display string. A body
+   * without a value array is malformed and returns null. */
+  function parseSolanaTokenAccounts(data) {
+    if (!data || typeof data !== 'object') return null;
+    var value = data.result && data.result.value;
+    if (!Array.isArray(value)) return null;
+    return value.map(function (item) {
+      var info = item && item.account && item.account.data &&
+        item.account.data.parsed && item.account.data.parsed.info;
+      var amount = info && info.tokenAmount;
+      if (!amount || typeof amount !== 'object') return null;
+      return {
+        amount: atomicAmount(amount.amount),
+        uiAmountString: typeof amount.uiAmountString === 'string' ? amount.uiAmountString : null
+      };
+    });
+  }
+
+  /* TRON `triggerconstantcontract`: the uint256 sits in `constant_result[0]`. */
+  function parseTronConstant(data) {
+    if (!data || typeof data !== 'object') return null;
+    var results = data.constant_result;
+    if (!Array.isArray(results) || typeof results[0] !== 'string' || !results[0]) return null;
+    return parseUint256(results[0]);
+  }
+
+  /* TonAPI `GET /v2/accounts/<address>/jettons/<jetton>`: raw units in
+   * `balance`, already scaled by the jetton's own decimals. */
+  function parseTonJettonBalance(data) {
+    if (!data || typeof data !== 'object' || data.error) return null;
+    return atomicAmount(data.balance);
   }
 
   /* BlockCypher `/v1/<chain>/main/addrs/<address>/balance`: atomic units in
@@ -270,6 +323,55 @@
         received: received.toString(),
         tx: Number(tx)
       };
+    });
+  }
+
+  /* A cached value's non-zero stablecoin entries. Used by both directory
+   * pages for the "has balance" mark, so a USDT-only address counts. */
+  function positiveTokens(value) {
+    var out = [];
+    var tokens = value && Array.isArray(value.tokens) ? value.tokens : [];
+    tokens.forEach(function (token) {
+      if (!token) return;
+      try {
+        if (BigInt(token.amount == null ? 0 : token.amount) > 0n) out.push(token);
+      } catch (err) {
+        /* a malformed amount is not a funded token */
+      }
+    });
+    return out;
+  }
+
+  /* One renderer for the stablecoin spans, shared by the key page and both
+   * directory pages. A zero never prints; a failed read is an explicit
+   * "unavailable" span, never a fake zero. The caller supplies the line. */
+  function appendTokenSpans(line, value) {
+    if (!line || typeof line.appendChild !== 'function') return;
+    if (typeof document === 'undefined') return;
+    var amount = root && root.RotorAmount;
+    if (!amount || typeof amount.coin !== 'function') return;
+    var tokens = value && Array.isArray(value.tokens) ? value.tokens : [];
+    tokens.forEach(function (token) {
+      if (!token) return;
+      if (token.error) {
+        var failed = document.createElement('span');
+        failed.className = 'token err';
+        failed.textContent = String(token.symbol || 'token') + ' unavailable';
+        failed.title = String(token.error);
+        line.appendChild(failed);
+        return;
+      }
+      var atomic;
+      try {
+        atomic = BigInt(token.amount == null ? 0 : token.amount);
+      } catch (err) {
+        return;
+      }
+      if (atomic <= 0n) return;
+      var span = document.createElement('span');
+      span.className = 'bal token has-balance';
+      span.textContent = amount.coin(atomic, token.decimals) + ' ' + token.symbol;
+      line.appendChild(span);
     });
   }
 
@@ -502,6 +604,13 @@
     parseXrpAccount: parseXrpAccount,
     parseSolanaBalance: parseSolanaBalance,
     parseSolanaAccounts: parseSolanaAccounts,
+    parseSolanaTokenAccounts: parseSolanaTokenAccounts,
+    evmBalanceOfData: evmBalanceOfData,
+    parseUint256: parseUint256,
+    parseTronConstant: parseTronConstant,
+    parseTonJettonBalance: parseTonJettonBalance,
+    positiveTokens: positiveTokens,
+    appendTokenSpans: appendTokenSpans,
     parseSuiBalance: parseSuiBalance,
     parseTonBalance: parseTonBalance,
     parseBlockcypherBalance: parseBlockcypherBalance,

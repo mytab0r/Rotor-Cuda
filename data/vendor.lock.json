@@ -15,17 +15,17 @@
     {
       "source": "apps/site/balance-cache.js",
       "target": "web/public/balance-cache.js",
-      "sha256": "3f21181b849e44522b9ffdc9aea2a90e0baaf7ba44c701b20823c7f82a6c45cd"
+      "sha256": "a662f0466ccfe9237ef565d6a1f138d0d8896f0e47d78e20fb9589ccc23103d0"
     },
     {
       "source": "apps/site/balance-providers.js",
       "target": "web/public/balance-providers.js",
-      "sha256": "5d701189ed0676459c2322fd43a7e31477993a31fdbad0ec4a017e593010fdc3"
+      "sha256": "64e16dadec76f1243ccddf9057b19e0aface66e2ba8d073e591e9320e51eb11e"
     },
     {
       "source": "apps/site/chains.generated.js",
       "target": "web/public/chains.generated.js",
-      "sha256": "e05ab765e0b638fb17fcb9e39383c5d9f92547c0aeae7f0a795c610fe1435fbb"
+      "sha256": "b840dfde15b0f0469528cdae93fd55ade458a9d124eb3b989cfe3a6b4418be46"
     },
     {
       "source": "apps/site/favicon.ico",
@@ -50,7 +50,7 @@
     {
       "source": "apps/site/key-tools.js",
       "target": "web/public/key-tools.js",
-      "sha256": "c632284e18a212b2cf61fbaab956918d78b673f46b3bbabaab762c360b242746"
+      "sha256": "70d8af1ff0d388db89b54dd4a2c1698fd8e374cd5f44fbe9f05c6f20ee8d2fbf"
     },
     {
       "source": "apps/site/rotor_wasm.wasm",
@@ -65,7 +65,7 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "8632b75514cafb74bf65a66ff590448163088b840c12a88821ffaadcfe9f2537"
+      "sha256": "0d5fd43bb8f8cf4b30c0189362c6c409c8b6c5123bbc7532bd89cc44781407ca"
     },
     {
       "source": "apps/site/site.js",

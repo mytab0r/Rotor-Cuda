@@ -48,7 +48,8 @@
       symbol: meta.symbol,
       decimals: meta.decimals,
       rpc: rpc,
-      explorer: meta.explorerPrefix
+      explorer: meta.explorerPrefix,
+      tokens: Array.isArray(meta.tokens) ? meta.tokens : []
     };
   }
 
@@ -1860,6 +1861,16 @@
       button.addEventListener('click', settings.onRetry);
       badge.appendChild(button);
     }
+    /* Stablecoin sums get their own second line inside the status cell: the
+     * native line keeps its compact width, and only this line is nowrap, so a
+     * long amount never stretches the row or the page. */
+    if (settings.tokens && settings.tokens.length && cacheApi &&
+        typeof cacheApi.appendTokenSpans === 'function') {
+      var tokenLine = document.createElement('span');
+      tokenLine.className = 'key-balance-tokens';
+      cacheApi.appendTokenSpans(tokenLine, { tokens: settings.tokens });
+      if (tokenLine.childNodes.length) badge.appendChild(tokenLine);
+    }
   }
 
   function setNoProvider(badge) {
@@ -1886,8 +1897,17 @@
       lastTxAt: summary.lastTxAt,
       note: summary.note,
       balanceSat: summary.balanceSat,
-      receivedSat: summary.receivedSat
+      receivedSat: summary.receivedSat,
+      tokens: Array.isArray(summary.tokens) ? summary.tokens : []
     };
+  }
+
+  /* A row can be funded only in a stablecoin; the native amount is then zero
+   * but the chain still counts as "has balance". The predicate is the shared
+   * `positiveTokens` codec, so no page carries its own loop. */
+  function hasTokenFunds(summary) {
+    return !!(cacheApi && typeof cacheApi.positiveTokens === 'function' &&
+      cacheApi.positiveTokens(summary).length);
   }
 
   function renderBalanceOutcome(row, badge, summary, meta) {
@@ -1903,28 +1923,52 @@
     var helper = window.RotorKeyTools;
     var lastTxAge = normalized && normalized.lastTxAt ? timeAgo(normalized.lastTxAt) : '';
     var line = helper && typeof helper.balanceLine === 'function'
-      ? helper.balanceLine(normalized, { age: settings.age, lastTxAge: lastTxAge })
+      ? helper.balanceLine(normalized, {
+        age: settings.age,
+        lastTxAge: lastTxAge,
+        tokenLine: false
+      })
       : '';
-    row.classList.toggle('has-balance', amount > 0n);
+    var tokenErrors = helper && typeof helper.tokenErrorText === 'function'
+      ? helper.tokenErrorText(normalized)
+      : '';
+    var tokenParts = helper && typeof helper.tokenLineParts === 'function'
+      ? helper.tokenLineParts(normalized)
+      : [];
+    var hiddenAge = tokenParts.length ? (lastTxAge ? 'last ' + lastTxAge : settings.age) : '';
+    var tokenText = tokenParts.join(' · ');
+    var title = line +
+      (tokenText ? ' · ' + tokenText : '') +
+      (hiddenAge ? ' · ' + hiddenAge : '') +
+      (tokenErrors ? ' · ' + tokenErrors : '');
+    var visibleTokens = cacheApi && typeof cacheApi.positiveTokens === 'function'
+      ? cacheApi.positiveTokens(normalized)
+      : [];
+    var funded = amount > 0n || visibleTokens.length > 0;
+    row.classList.toggle('has-balance', funded);
+    row.classList.toggle('has-tokens', visibleTokens.length > 0);
     row.classList.toggle('is-active', !!(normalized && normalized.active === true));
     row.dataset.active = normalized && normalized.active === true ? '1' : '0';
-    if (amount > 0n) {
+    if (funded) {
       setBalance(badge, 'ok', line, {
-        title: line,
-        ariaLabel: line + ' balance'
+        title: title,
+        ariaLabel: title + ' balance',
+        tokens: visibleTokens
       });
       return;
     }
     if (normalized && normalized.active === true) {
       setBalance(badge, 'active', line || '✓', {
-        title: line || 'Active, zero balance',
-        ariaLabel: line || 'Active, zero balance'
+        title: title || 'Active, zero balance',
+        ariaLabel: title || 'Active, zero balance',
+        tokens: visibleTokens
       });
       return;
     }
     setBalance(badge, 'empty', line || '-', {
-      title: line || 'Checked; no balance or activity',
-      ariaLabel: line || 'Checked, no balance or activity'
+      title: title || 'Checked; no balance or activity',
+      ariaLabel: title || 'Checked, no balance or activity',
+      tokens: visibleTokens
     });
   }
 
@@ -1939,7 +1983,7 @@
     rowList().forEach(function (row) {
       delete row.dataset.balanceState;
       delete row.dataset.active;
-      row.classList.remove('has-balance', 'is-active');
+      row.classList.remove('has-balance', 'is-active', 'has-tokens');
     });
     Array.prototype.forEach.call(rowsEl.querySelectorAll('[data-parent="1"] .key-balance'), function (badge) {
       badge.hidden = false;
@@ -2028,10 +2072,28 @@
   }
 
   async function evmBatch(address, url, signal, chain) {
+    var tokens = Array.isArray(chain.tokens) ? chain.tokens : [];
+    var codec = cacheApi &&
+      typeof cacheApi.evmBalanceOfData === 'function' &&
+      typeof cacheApi.parseUint256 === 'function'
+      ? cacheApi
+      : null;
     var body = [
       { jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [address, 'latest'] },
       { jsonrpc: '2.0', id: 2, method: 'eth_getTransactionCount', params: [address, 'latest'] }
     ];
+    /* One eth_call per stablecoin joins the same JSON-RPC batch: a token read
+     * never adds an HTTP request. */
+    if (codec) {
+      tokens.forEach(function (token, index) {
+        body.push({
+          jsonrpc: '2.0',
+          id: index + 3,
+          method: 'eth_call',
+          params: [{ to: token.address, data: codec.evmBalanceOfData(address) }, 'latest']
+        });
+      });
+    }
     var response = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2067,9 +2129,38 @@
         symbol: chain.symbol,
         decimals: chain.decimals,
         active: nonceCount > 0n,
-        nonce: Number(nonceCount)
+        nonce: Number(nonceCount),
+        tokens: codec ? tokens.map(function (token, index) {
+          return tokenSummary(token, byId[index + 3], function (item) {
+            return codec.parseUint256(item.result);
+          });
+        }) : []
       }
     };
+  }
+
+  /* One stablecoin result: a positive amount or an honest per-token error. A
+   * failed token call never changes the native balance or the other token. */
+  function tokenSummary(token, item, decode) {
+    var entry = { symbol: token.symbol, decimals: token.decimals };
+    if (!item || item.error || typeof item.result !== 'string') {
+      entry.error = item && item.error && item.error.message
+        ? item.error.message
+        : 'unexpected response';
+      return entry;
+    }
+    var amount = null;
+    try {
+      amount = decode(item);
+    } catch (err) {
+      amount = null;
+    }
+    if (amount === null || amount === undefined) {
+      entry.error = 'unexpected response';
+      return entry;
+    }
+    entry.amount = String(amount);
+    return entry;
   }
 
   async function fetchEvm(address, signal, id) {
@@ -2154,7 +2245,7 @@
     };
   }
 
-  async function fetchTron(address, signal) {
+  async function fetchTronNative(address, signal) {
     var unit = chainUnit('tron');
     /* Same-origin first: the coordinator holds the TronScan key. A static
      * host (404) or a coordinator without the key (501) falls back to the
@@ -2193,6 +2284,77 @@
         lastTxAt: lastTxAt
       }
     };
+  }
+
+  /* Stablecoin list for a chain comes from the SSOT; a chain without a list
+   * makes no extra request. */
+  function chainTokens(slug) {
+    var meta = SSOT_CHAINS.bySlug[slug];
+    return meta && Array.isArray(meta.tokens) ? meta.tokens : [];
+  }
+
+  /* One reader per token. A reader may throw; the caller turns that into that
+   * token's error and never touches the native balance. */
+  async function attachTokenReads(result, tokens, reader) {
+    if (!result || !result.summary || !tokens.length) return result;
+    var entries = [];
+    for (var index = 0; index < tokens.length; index += 1) {
+      var token = tokens[index];
+      var entry = { symbol: token.symbol, decimals: token.decimals };
+      try {
+        entry.amount = String(await reader(token));
+      } catch (err) {
+        entry.error = err && err.message ? err.message : 'unavailable';
+      }
+      entries.push(entry);
+    }
+    result.summary.tokens = entries;
+    return result;
+  }
+
+  /* TRON has no JSON-RPC: one `triggerconstantcontract` per token, with the
+   * addresses in hex (`visible:false`), as the wallet's token reads do. The
+   * node providers are the declared TronGrid/publicnode entries; TronScan is a
+   * REST index and cannot answer a contract call. */
+  function tronTokenProviders() {
+    return (SSOT_PROVIDERS.byChain.tron || []).filter(function (provider) {
+      return provider.id === 'trongrid' || provider.id === 'publicnode';
+    });
+  }
+
+  async function readTronToken(address, token, signal) {
+    var tools = window.RotorKeyTools;
+    if (!tools || typeof tools.tronConstantBody !== 'function') {
+      throw new Error('TRON token decoder unavailable');
+    }
+    var body = tools.tronConstantBody(address, token.address);
+    var providers = tronTokenProviders();
+    var lastError = null;
+    for (var index = 0; index < providers.length; index += 1) {
+      try {
+        var response = await fetchWithTimeout(providers[index].url + '/wallet/triggerconstantcontract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }, signal);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        var data = await response.json();
+        var amount = cacheApi.parseTronConstant(data);
+        if (amount === null) throw new Error('unexpected response');
+        return amount;
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('unexpected response');
+  }
+
+  async function fetchTron(address, signal) {
+    var result = await fetchTronNative(address, signal);
+    return attachTokenReads(result, chainTokens('tron'), function (token) {
+      return readTronToken(address, token, signal);
+    });
   }
 
   /* Free public providers. They take the derived public address only and
@@ -2263,7 +2425,7 @@
     return provider.url;
   });
 
-  async function fetchSolana(address, signal) {
+  async function fetchSolanaNative(address, signal) {
     var unit = chainUnit('solana');
     var lastError = null;
     for (var i = 0; i < SOLANA_RPC_URLS.length; i += 1) {
@@ -2287,6 +2449,91 @@
       }
     }
     throw lastError || new Error('unexpected response');
+  }
+
+  /* `getTokenAccountsByOwner` is per owner and mint, so the stablecoin reads
+   * for one address go in one JSON-RPC batch. A body whose account list is
+   * malformed marks that token unavailable, never zero. */
+  async function fetchSolanaTokens(address, tokens, signal) {
+    var body = tokens.map(function (token, index) {
+      return {
+        jsonrpc: '2.0',
+        id: index + 1,
+        method: 'getTokenAccountsByOwner',
+        params: [address, { mint: token.address }, { encoding: 'jsonParsed', commitment: 'confirmed' }]
+      };
+    });
+    var lastError = null;
+    for (var urlIndex = 0; urlIndex < SOLANA_RPC_URLS.length; urlIndex += 1) {
+      try {
+        var response = await fetchWithTimeout(SOLANA_RPC_URLS[urlIndex], {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }, signal);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        var data = await response.json();
+        var items = Array.isArray(data) ? data : [data];
+        var byId = {};
+        items.forEach(function (item) {
+          if (item && item.id !== undefined) byId[item.id] = item;
+        });
+        return tokens.map(function (token, index) {
+          var entry = { symbol: token.symbol, decimals: token.decimals };
+          var item = byId[index + 1];
+          var amounts = item && !item.error ? cacheApi.parseSolanaTokenAccounts(item) : null;
+          if (!amounts) {
+            entry.error = item && item.error && item.error.message
+              ? item.error.message
+              : 'unexpected response';
+            return entry;
+          }
+          var total = 0n;
+          for (var partIndex = 0; partIndex < amounts.length; partIndex += 1) {
+            var part = amounts[partIndex];
+            if (!part) {
+              entry.error = 'unexpected response';
+              return entry;
+            }
+            var added = false;
+            if (part.uiAmountString !== null) {
+              try {
+                total += AMOUNT.parseUnits(part.uiAmountString, token.decimals);
+                added = true;
+              } catch (err) {
+                added = false;
+              }
+            }
+            if (!added && part.amount !== null) {
+              total += BigInt(part.amount);
+              added = true;
+            }
+            if (!added) {
+              entry.error = 'unexpected response';
+              return entry;
+            }
+          }
+          entry.amount = total.toString();
+          return entry;
+        });
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+        lastError = err;
+      }
+    }
+    var message = lastError && lastError.message ? lastError.message : 'unavailable';
+    return tokens.map(function (token) {
+      return { symbol: token.symbol, decimals: token.decimals, error: message };
+    });
+  }
+
+  async function fetchSolana(address, signal) {
+    var result = await fetchSolanaNative(address, signal);
+    var tokens = chainTokens('solana');
+    if (tokens.length) {
+      result.summary.tokens = await fetchSolanaTokens(address, tokens, signal);
+    }
+    return result;
   }
 
   async function fetchSui(address, signal) {
@@ -2315,7 +2562,7 @@
     };
   }
 
-  async function fetchTon(address, signal) {
+  async function fetchTonNative(address, signal) {
     var unit = chainUnit('ton');
     var response = await fetchWithTimeout(
       SSOT_PROVIDERS.find('ton', 'toncenter').url + '/getAddressBalance?address=' + encodeURIComponent(address),
@@ -2334,6 +2581,31 @@
         active: nanotons > 0n
       }
     };
+  }
+
+  /* TonAPI is the declared jetton provider. No jetton wallet (404) is a real
+   * zero and stays off the row; any other failure is that token's error. */
+  async function readTonToken(address, token, signal) {
+    var response = await fetchWithTimeout(
+      SSOT_PROVIDERS.find('ton', 'tonapi').url +
+        '/accounts/' + encodeURIComponent(address) +
+        '/jettons/' + encodeURIComponent(token.address),
+      null,
+      signal
+    );
+    if (response.status === 404) return '0';
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    var data = await response.json();
+    var amount = cacheApi.parseTonJettonBalance(data);
+    if (amount === null) throw new Error('unexpected response');
+    return amount;
+  }
+
+  async function fetchTon(address, signal) {
+    var result = await fetchTonNative(address, signal);
+    return attachTokenReads(result, chainTokens('ton'), function (token) {
+      return readTonToken(address, token, signal);
+    });
   }
 
   /* BlockCypher's keyless balance endpoint allows browser CORS for both
@@ -2470,6 +2742,7 @@
         chain: counterChainKey(id),
         amount: summary && summary.amount,
         active: !!(summary && summary.active),
+        funded: hasTokenFunds(summary),
         state: row.dataset.balanceState || '',
         checkable: rowHasProvider(id),
         visible: !row.classList.contains('hidden')
@@ -2575,10 +2848,42 @@
     };
   }
 
+  /* Stablecoin rows for the USD total. USDT always enters at its explicit
+   * $1.00 peg; USDC needs the fresh USDCUSDT ticker, so a stale or missing
+   * price leaves the amount visible but out of the total. */
+  function tokenPricedRows(row) {
+    var id = row.getAttribute('data-id');
+    if (!id || row.dataset.balanceState !== 'ok') return [];
+    var summary = state.balances[id];
+    if (!summary || !Array.isArray(summary.tokens)) return [];
+    var stale = !!(state.priceMeta && state.priceMeta.stale);
+    var out = [];
+    summary.tokens.forEach(function (token) {
+      if (!token || token.error) return;
+      var amount;
+      try {
+        amount = BigInt(token.amount == null ? 0 : token.amount);
+      } catch (err) {
+        return;
+      }
+      if (amount <= 0n) return;
+      var symbol = String(token.symbol || '').toUpperCase();
+      if (symbol !== 'USDT' && stale) return;
+      out.push({
+        chain: symbol,
+        symbol: symbol,
+        amount: amount.toString(),
+        decimals: Number.isInteger(token.decimals) ? token.decimals : 6
+      });
+    });
+    return out;
+  }
+
   function renderTotalValue() {
     if (!statTotal) return;
     var helper = window.RotorKeyTools;
     var entries = [];
+    var nativeEntries = [];
     var addressRows = 0;
     var loading = false;
     rowList().forEach(function (row) {
@@ -2586,7 +2891,11 @@
       addressRows += 1;
       if (row.dataset.balanceState === 'loading') loading = true;
       var entry = pricedRow(row);
-      if (entry) entries.push(entry);
+      if (entry) {
+        entries.push(entry);
+        nativeEntries.push(entry);
+      }
+      entries.push.apply(entries, tokenPricedRows(row));
     });
     statTotal.classList.add('empty');
     if (loading || state.priceStatus === 'loading') {
@@ -2597,17 +2906,19 @@
       statTotal.setAttribute('aria-label', 'Total value is still loading');
       return;
     }
-    if (!state.prices || !helper || typeof helper.fiatTotals !== 'function') {
+    if (!helper || typeof helper.fiatTotals !== 'function') {
       statTotal.textContent = '—';
       statTotal.title = 'No price source reachable';
       statTotal.setAttribute('aria-label', 'No price source reachable');
       return;
     }
-    var totals = helper.fiatTotals(entries, state.prices);
-    var excluded = addressRows - totals.included;
+    var priceTable = state.prices || {};
+    var totals = helper.fiatTotals(entries, priceTable);
+    var nativeTotals = helper.fiatTotals(nativeEntries, priceTable);
+    var excluded = addressRows - nativeTotals.included;
     if (totals.included === 0) {
       statTotal.textContent = '—';
-      statTotal.title = 'No loaded balance has a USD price' +
+      statTotal.title = (state.prices ? 'No loaded balance has a USD price' : 'No price source reachable') +
         (excluded ? '; ' + excluded + ' row(s) excluded.' : '.');
       statTotal.setAttribute('aria-label', statTotal.title);
       return;
@@ -2675,6 +2986,28 @@
     try { await store.put(key, entry); } catch (err) { /* memory store fallback */ }
   }
 
+  function normalizeTokenSummaries(tokens) {
+    if (!Array.isArray(tokens)) return [];
+    return tokens.reduce(function (out, token) {
+      if (!token || typeof token.symbol !== 'string' || !token.symbol) return out;
+      var decimals = Number(token.decimals);
+      var entry = {
+        symbol: token.symbol,
+        decimals: Number.isInteger(decimals) && decimals >= 0 && decimals <= 30 ? decimals : 6
+      };
+      if (token.amount !== undefined && token.amount !== null && token.amount !== '') {
+        try {
+          entry.amount = BigInt(String(token.amount)).toString();
+        } catch (err) {
+          entry.error = 'unexpected response';
+        }
+      }
+      if (token.error) entry.error = String(token.error);
+      out.push(entry);
+      return out;
+    }, []);
+  }
+
   function cachedSummary(value) {
     var summary = value && value.summary;
     if (!summary || summary.amount === undefined || summary.amount === null || summary.amount === '') return null;
@@ -2690,7 +3023,8 @@
         lastTxAt: Number.isFinite(summary.lastTxAt) ? summary.lastTxAt : undefined,
         note: summary.note || '',
         balanceSat: BigInt(String(summary.balanceSat || '0')),
-        receivedSat: BigInt(String(summary.receivedSat || '0'))
+        receivedSat: BigInt(String(summary.receivedSat || '0')),
+        tokens: normalizeTokenSummaries(summary.tokens)
       };
     } catch (err) {
       return null;
@@ -2712,7 +3046,8 @@
         lastTxAt: Number.isFinite(summary.lastTxAt) ? summary.lastTxAt : undefined,
         note: summary.note || '',
         balanceSat: String(summary.balanceSat == null ? '0' : summary.balanceSat),
-        receivedSat: String(summary.receivedSat == null ? '0' : summary.receivedSat)
+        receivedSat: String(summary.receivedSat == null ? '0' : summary.receivedSat),
+        tokens: normalizeTokenSummaries(summary.tokens)
       };
     }
     return value;
@@ -2842,7 +3177,7 @@
         : (err && err.message ? err.message : 'unknown error');
       row.dataset.balanceState = 'err';
       row.dataset.active = '0';
-      row.classList.remove('has-balance', 'is-active');
+      row.classList.remove('has-balance', 'is-active', 'has-tokens');
       setBalance(badge, 'err', '!', {
         title: 'Lookup failed: ' + message,
         ariaLabel: 'Balance lookup failed: ' + message,

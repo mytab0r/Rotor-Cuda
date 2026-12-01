@@ -575,6 +575,20 @@
     return balanceProviders.fetchProvider(meta, addresses);
   }
 
+  /* Non-zero stablecoins ride the same balance cell; a zero stays off, and a
+   * failed token read is a separate "unavailable" span with the provider
+   * message in its title. The native balance is never replaced. */
+  function tokenFunded(value) {
+    return !!(cacheApi && typeof cacheApi.positiveTokens === 'function' &&
+      cacheApi.positiveTokens(value).length);
+  }
+
+  function appendTokenSpans(line, value) {
+    if (cacheApi && typeof cacheApi.appendTokenSpans === 'function') {
+      cacheApi.appendTokenSpans(line, value);
+    }
+  }
+
   /* One `.balance-info` line per visible address, matching the donor's packed
    * balance cell: the balance leads, the transaction count and the received
    * amount are separate `.badge` pills with accessible names. The donor prints
@@ -600,6 +614,7 @@
     balance.className = 'bal' + (Number(value.balance) > 0 ? ' has-balance' : '');
     balance.textContent = AMOUNT.coin(value.balance, meta.decimals) + ' ' + meta.symbol;
     line.appendChild(balance);
+    appendTokenSpans(line, value);
     if (value.tx !== undefined && value.tx !== null) {
       var tx = document.createElement('span');
       tx.className = 'badge tx' + (flags.hasTx ? ' has-tx' : '');
@@ -616,7 +631,7 @@
       line.appendChild(recv);
     }
     line.title = value.balance + ' ' + meta.symbol;
-    return { line: line, ok: true, failed: false, positive: Number(value.balance) > 0 };
+    return { line: line, ok: true, failed: false, positive: Number(value.balance) > 0 || tokenFunded(value) };
   }
 
   function renderGroup(group, cached, errors, meta, now) {
@@ -672,8 +687,9 @@
         tx += Number(value.tx);
         hasTx = true;
       }
-      /* The donor's "Active" counts addresses with any on-chain footprint. */
-      active += (Number(value.balance) > 0 || value.active === true || Number(value.tx) > 0) ? 1 : 0;
+      /* The donor's "Active" counts addresses with any on-chain footprint;
+       * a stablecoin-only balance is a funded address too. */
+      active += (Number(value.balance) > 0 || tokenFunded(value) || value.active === true || Number(value.tx) > 0) ? 1 : 0;
     });
     if (!any) {
       setSummary('—', '—', '—', '—');

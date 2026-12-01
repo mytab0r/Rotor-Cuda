@@ -850,6 +850,16 @@
     return providerMetaFor(chain, root.getAttribute('data-symbol') || '');
   }
 
+  /* Stablecoin amounts use the same packed cell as the native balance: only
+   * non-zero sums are printed, a failed token read is a separate
+   * "unavailable" span and never changes the native line. One renderer is
+   * shared with the key page and the browse directory. */
+  function appendTokenSpans(line, value) {
+    if (cacheApi && typeof cacheApi.appendTokenSpans === 'function') {
+      cacheApi.appendTokenSpans(line, value);
+    }
+  }
+
   /* One `.balance-info` line per derived address, packed with the balance,
    * TX count and received amount as in the donor's seed directory. */
   function balanceLine(record, cached, errors, meta) {
@@ -880,6 +890,7 @@
     balance.className = 'bal';
     balance.textContent = AMOUNT.coin(value.balance, meta.decimals) + ' ' + meta.symbol;
     line.appendChild(balance);
+    appendTokenSpans(line, value);
     if (value.tx !== undefined && value.tx !== null) {
       var tx = document.createElement('span');
       tx.className = 'tx' + (Number(value.tx) > 0 ? ' has-tx' : '');
