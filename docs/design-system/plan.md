@@ -445,7 +445,8 @@ the `status` column distinguishes an implemented rule from a planned one.
 | `puzzle-detail-discussion-link` | The puzzle detail page renders the donor Discussion action with its recorded target. | phase 4 | implemented |
 | `puzzle-detail-tool-links` | The puzzle detail action row lists the donor's three solver tools (BitCrack, Keyhunt, VanitySearch) on unsolved puzzles only. | phase 4 | implemented |
 | `desktop-control-height` | On /key and /private-keys at a >=1024px fine pointer the allowed control heights are 28/36/44 by role; another height, or a 44px secondary action where 36 suffices, fails. Touch keeps 44. | density | implemented |
-| `table-row-density` | On a >=1024px fine pointer key-page rows are 40-44 high (56 when expanded) and directory rows are 40-96; touch keeps the 44px floor. | density | implemented |
+| `table-row-density` | On a >=1024px fine pointer key-page rows are 40-44 high (56 when expanded or stacked) and directory rows are 40-96; touch keeps the 44px floor. | density | implemented |
+| `key-row-stacked-tokens` | A synthetic stablecoin line inside a key-page balance cell keeps the row in the 40-56px band, the token line at most 20px high (one line), both token spans rendered, and the page with no horizontal overflow. | density | implemented |
 | `row-action-reveal` | On a >=1024px fine pointer row actions are hidden at rest (effective opacity 0) and reveal on row hover/focus-within; touch keeps them visible at 44px. | density | implemented |
 | `page-inset-parity` | The /key and /private-keys/bitcoin hero, card, stat, table and row content edges share one inset within 1px at 375 and 1280. | density | implemented |
 | `wallet-signin-surface` | The vault monitor sign-in offers one explicit action, is never auto-checked by default, completes the coordinator challenge locally, hides the session on lock and removes the stored token on Sign out. | wallet-account-link | implemented |

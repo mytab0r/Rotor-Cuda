@@ -3390,8 +3390,8 @@ async function auditPage(args) {
   if (desktopDensity) {
     const rowIssues = [];
     if (route === "/key" || route.startsWith("/key/")) {
-      for (const row of document.querySelectorAll(".key-addr-tbl tbody tr.key-row")) {
-        if (!visible(row)) continue;
+      const keyRows = [...document.querySelectorAll(".key-addr-tbl tbody tr.key-row")].filter(visible);
+      for (const row of keyRows) {
         const height = Math.round(boxOf(row).height);
         const expanded = Boolean(row.querySelector(".key-details:not([hidden])"));
         // A stablecoin sum is a sanctioned second line inside the balance cell;
@@ -3399,6 +3399,54 @@ async function auditPage(args) {
         const stacked = Boolean(row.querySelector(".key-balance-tokens"));
         const ceiling = expanded || stacked ? 56 : 44;
         if (height < 40 || height > ceiling) rowIssues.push({ selector: selectorOf(row), height, kind: "key", ceiling });
+      }
+      // Stacked-balance probe: the 56px band is only real if a token line is
+      // actually rendered. Build one, measure it, then remove it so the later
+      // probes and the screenshot see the served page.
+      const probeRow = keyRows[0];
+      const badge = probeRow ? probeRow.querySelector(".key-balance") : null;
+      const cache = window.RotorBalanceCache;
+      if (!probeRow) {
+        metrics.stackedProbe = { skipped: "no visible key row" };
+      } else if (!badge || !cache || typeof cache.appendTokenSpans !== "function") {
+        metrics.stackedProbe = {
+          skipped: !badge ? "no balance cell" : "RotorBalanceCache.appendTokenSpans unavailable",
+        };
+      } else {
+        const line = document.createElement("span");
+        line.className = "key-balance-tokens";
+        const stackedClass = "has-tokens";
+        const hadTokens = probeRow.classList.contains(stackedClass);
+        const wasHidden = Boolean(badge.hidden);
+        try {
+          if (wasHidden) badge.hidden = false;
+          cache.appendTokenSpans(line, {
+            tokens: [
+              { symbol: "USDC", decimals: 6, amount: "52363119552" },
+              { symbol: "USDT", decimals: 6, amount: "1352018215469" },
+            ],
+          });
+          badge.appendChild(line);
+          probeRow.classList.add(stackedClass);
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const rowHeight = Math.round(boxOf(probeRow).height);
+          const lineHeight = Math.round(boxOf(line).height);
+          const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          const problems = [];
+          if (rowHeight < 40 || rowHeight > 56) problems.push(`row height ${rowHeight}px outside 40..56`);
+          if (lineHeight > 20) problems.push(`token line height ${lineHeight}px is not one line`);
+          if (line.childNodes.length !== 2) problems.push(`token line rendered ${line.childNodes.length} of 2 spans`);
+          if (overflow !== 0) problems.push(`page overflow ${overflow}px`);
+          metrics.stackedProbe = { row: selectorOf(probeRow), rowHeight, lineHeight, overflow, problems };
+          if (problems.length) {
+            add("key-row-stacked-tokens", `${problems.length} stacked-balance problem(s)`, problems);
+          }
+        } finally {
+          line.remove();
+          if (!hadTokens) probeRow.classList.remove(stackedClass);
+          badge.hidden = wasHidden;
+          await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+        }
       }
     }
     if (route === "/private-keys/bitcoin") {
@@ -7154,8 +7202,12 @@ async function main() {
           }
           runs.push(run);
           const mark = run.violations.length ? "FAIL" : "ok  ";
+          const stacked = run.metrics && run.metrics.stackedProbe;
+          const probeNote = stacked && Number.isFinite(stacked.rowHeight)
+            ? `, stacked ${stacked.rowHeight}px/${stacked.lineHeight}px, overflow ${stacked.overflow}px`
+            : "";
           log(
-            `${mark} ${route} ${viewport.width}px ${theme} (${run.durationMs}ms, ${run.violations.length} violation(s))`,
+            `${mark} ${route} ${viewport.width}px ${theme} (${run.durationMs}ms, ${run.violations.length} violation(s)${probeNote})`,
           );
         }
       }
