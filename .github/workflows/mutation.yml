@@ -116,7 +116,7 @@ jobs:
     # and make this job a required status check. Until then a red or timeboxed
     # run is visible but does not block a merge.
     continue-on-error: true
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,17 +140,17 @@ jobs:
       - name: Install cargo-mutants
         if: steps.changed.outputs.present == 'true'
         run: cargo install cargo-mutants --locked
-      - name: Mutate only the changed lines (15-minute timebox)
+      - name: Mutate only the changed lines (timeboxed)
         if: steps.changed.outputs.present == 'true'
         shell: bash
         run: |
           mkdir -p target
           git diff "origin/${{ github.base_ref }}...HEAD" -- '*.rs' > target/changed.diff
           set +e
-          timeout 1500 cargo mutants --in-diff target/changed.diff --jobs 4 --timeout 120 2>&1 | tee target/mutants.log
+          timeout 2700 cargo mutants --in-diff target/changed.diff --jobs 4 --timeout 120 2>&1 | tee target/mutants.log
           status=${PIPESTATUS[0]}
           if [ "$status" -eq 124 ]; then
-            echo "::warning::cargo-mutants reached the 25-minute timebox; treat the partial log as advisory"
+            echo "::warning::cargo-mutants reached the 45-minute timebox; treat the partial log as advisory"
           fi
           exit "$status"
       - name: Upload the cargo-mutants log

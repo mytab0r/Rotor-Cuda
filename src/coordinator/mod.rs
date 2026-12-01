@@ -10090,4 +10090,62 @@ mod tests {
         assert_eq!(inactive["tx_count"], 0);
         assert!(inactive["last_tx_at"].is_null());
     }
+
+    fn provider_reply(status: u16, body: &str) -> ProviderReply {
+        ProviderReply {
+            status,
+            body: body.to_string(),
+        }
+    }
+
+    /// Truth table for the relay's two predicates: each arm separates inputs
+    /// that a `&&`/`||` swap would otherwise treat alike.
+    #[test]
+    fn rpc_acceptance_and_finality_separate_every_branch() {
+        assert!(rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+        // Neither a result nor an error: not an acceptance.
+        assert!(!rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1}"#
+        )));
+        // A result beside an error: still a rejection.
+        assert!(!rpc_reply_accepted(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted","error":{"code":-32000}}"#
+        )));
+        assert!(!rpc_reply_accepted(&provider_reply(
+            500,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+
+        // Final with or without the `jsonrpc` marker, on a 2xx or an error status.
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}"#
+        )));
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"error":{"code":-32000,"message":"nonce too low"}}"#
+        )));
+        assert!(rpc_reply_is_final_error(&provider_reply(
+            503,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy"}}"#
+        )));
+        // No error (or a null one): the next provider may be tried.
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"result":"0xaccepted"}"#
+        )));
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            200,
+            r#"{"jsonrpc":"2.0","id":1,"error":null}"#
+        )));
+        assert!(!rpc_reply_is_final_error(&provider_reply(
+            500,
+            "<html>upstream failure</html>"
+        )));
+    }
 }
