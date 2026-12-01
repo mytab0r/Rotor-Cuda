@@ -846,6 +846,9 @@ assert(
   "the Arbitrum row checks USDC",
 );
 assert(tools.chainMeta("btc_legacy").tokens.length === 0, "a chain without contracts lists no tokens");
+// An id outside the chain table still gets a readable label and no tokens.
+assert(tools.chainMeta("mystery_chain").name === "MYSTERY_CHAIN", "an unknown id keeps its upper-cased name");
+assert(tools.chainMeta("mystery_chain").tokens.length === 0, "an unknown id lists no tokens");
 assert(
   ["ton_v3r2", "ton_v4r2", "ton_w5"].every((id) => tools.chainMeta(id).icon === "chain-ton"),
   "every TON row keeps the TON icon",
