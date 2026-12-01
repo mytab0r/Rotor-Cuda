@@ -154,7 +154,7 @@
     historyEntryId: null,
     historySeq: 0,
     seedWordCount: 12,
-    onboardChoice: '',
+    onboardChoice: 'key',
     assets: {},
     assetsRefreshing: false,
     evmAddresses: {},
@@ -212,11 +212,25 @@
   var assetsEmpty = byId('wallet-assets-empty');
   var assetsTableWrap = byId('wallet-assets-table-wrap');
 
-  /* Onboarding choice: seed phrase or a single private key / WIF. The
-   * matching form lives in the unlocked vault panel. */
-  var onboardSeed = byId('wallet-onboard-seed');
+  /* Onboarding tabs: a private key / WIF or a seed phrase. Each panel holds
+   * its own form and, while the vault is missing or locked, a compact inline
+   * vault block that creates or unlocks it and completes the action. */
   var onboardKey = byId('wallet-onboard-key');
-  var onboardHint = byId('wallet-onboard-hint');
+  var onboardSeed = byId('wallet-onboard-seed');
+  var onboardKeyPanel = byId('wallet-onboard-key-panel');
+  var onboardSeedPanel = byId('wallet-onboard-seed-panel');
+  var onboardVaultBlocks = {
+    key: { create: byId('wallet-key-create-form'), unlock: byId('wallet-key-unlock-form') },
+    seed: { create: byId('wallet-seed-create-form'), unlock: byId('wallet-seed-unlock-form') }
+  };
+  var seedChain = byId('wallet-seed-chain');
+  var seedLabel = byId('wallet-seed-label');
+  /* One chain list: the seed panel clones the import form's options. */
+  if (seedChain && importChain) {
+    Array.prototype.forEach.call(importChain.options, function (option) {
+      seedChain.appendChild(option.cloneNode(true));
+    });
+  }
 
   /* Security status: reviewed advisories that touch a chain in this vault.
    * The card reads only vault entries and local check history. */
@@ -837,31 +851,31 @@
     return hexToBytes(report.pubkey_compressed);
   }
 
-  async function addSeedKey() {
-    setError('wallet-add-error', '');
+  async function addSeedKey(chainSlug, labelText, errorId) {
+    errorId = errorId || 'wallet-seed-error';
+    setError(errorId, '');
     if (!state.unlocked) {
-      setError('wallet-add-error', 'Unlock the vault first.');
+      setError(errorId, 'Unlock the vault first.');
       return;
     }
-    var chainSlug = importChain.value;
     if (!chainSlug) {
-      setError('wallet-add-error', 'Choose a chain for the derived key.');
+      setError(errorId, 'Choose a chain for the derived key.');
       return;
     }
     var info;
     try {
       info = await analyzeSeedPhrase();
     } catch (err) {
-      setError('wallet-add-error', errorText(err));
+      setError(errorId, errorText(err));
       return;
     }
     if (!info.ok) {
-      setError('wallet-add-error', info.message || 'Paste a valid BIP39 phrase first.');
+      setError(errorId, info.message || 'Paste a valid BIP39 phrase first.');
       return;
     }
     var path = window.RotorSeedCrypto.seedPathFor(chainSlug);
     if (!path) {
-      setError('wallet-add-error', chainLabel(chainSlug) +
+      setError(errorId, chainLabel(chainSlug) +
         ' has no BIP44 preset on this page. Import a WIF or hex key instead.');
       return;
     }
@@ -884,17 +898,17 @@
       try {
         derived = await deriveAddress(parsed);
       } catch (err) {
-        setError('wallet-add-error', 'Address derivation failed, so the key was not stored: ' + errorText(err));
+        setError(errorId, 'Address derivation failed, so the key was not stored: ' + errorText(err));
         seedAdd.disabled = false;
         return;
       }
-      addedEntry = await addParsedEntry(parsed, derived, importLabel.value);
+      addedEntry = await addParsedEntry(parsed, derived, labelText);
     } catch (err) {
-      setError('wallet-add-error', err.duplicate ? err.message : 'Cannot save the vault: ' + errorText(err));
+      setError(errorId, err.duplicate ? err.message : 'Cannot save the vault: ' + errorText(err));
       seedAdd.disabled = false;
       return;
     }
-    importLabel.value = '';
+    if (seedLabel) seedLabel.value = '';
     resetSeedPhrase();
     renderEntries();
     if (addedEntry) offerSignInForEntry(addedEntry);
@@ -1340,9 +1354,16 @@
     importLabel.value = '';
     importChain.value = '';
     if (seedPhrase) seedPhrase.value = '';
-    byId('wallet-create-pass').value = '';
-    byId('wallet-create-pass2').value = '';
-    byId('wallet-unlock-pass').value = '';
+    if (seedChain) seedChain.value = '';
+    if (seedLabel) seedLabel.value = '';
+    [
+      'wallet-create-pass', 'wallet-create-pass2', 'wallet-unlock-pass',
+      'wallet-key-create-pass', 'wallet-key-create-pass2', 'wallet-key-unlock-pass',
+      'wallet-seed-create-pass', 'wallet-seed-create-pass2', 'wallet-seed-unlock-pass'
+    ].forEach(function (id) {
+      var input = byId(id);
+      if (input) input.value = '';
+    });
   }
 
   function showLocked(message) {
@@ -1383,9 +1404,12 @@
     if (panel) panel.hidden = true;
     if (setupCard) setupCard.hidden = !!state.record;
     if (unlockCard) unlockCard.hidden = !state.record;
+    renderOnboardVault();
     setError('wallet-create-error', '');
     setError('wallet-unlock-error', message || '');
     setError('wallet-add-error', '');
+    setError('wallet-seed-error', '');
+    setError('wallet-panel-error', '');
     if (lookupToggle) lookupToggle.checked = false;
     state.lookup = false;
     clearInputs();
@@ -1402,7 +1426,8 @@
     if (panel) panel.hidden = false;
     renderSend();
     renderAssets();
-    if (state.onboardChoice) applyOnboardChoice(state.onboardChoice);
+    applyOnboardChoice(state.onboardChoice);
+    renderOnboardVault();
     restoreSession();
     renderSignIn();
     refreshSecurity();
@@ -1442,40 +1467,70 @@
   byId('wallet-lock').addEventListener('click', function () { lock('Vault locked.'); });
 
   /* ------------------------------------------------------------- onboarding */
-  /* Two first-class entries: a seed phrase and a single private key / WIF.
-   * Both point at an existing form in the unlocked panel; the choice only
-   * decides where the user lands. Key parsing stays in parseSecret. */
-  function reducedMotion() {
-    return typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-
+  /* Two tabs, not a hint: each panel holds its own form. The selected tab is
+   * kept in state.onboardChoice; the inline vault block in a panel creates or
+   * unlocks the vault and then completes the same action without a second
+   * click. Key parsing and derivation stay in the shared functions below. */
   function applyOnboardChoice(choice) {
-    if (onboardSeed) onboardSeed.setAttribute('aria-pressed', choice === 'seed' ? 'true' : 'false');
-    if (onboardKey) onboardKey.setAttribute('aria-pressed', choice === 'key' ? 'true' : 'false');
-    if (!onboardHint) return;
-    var what = choice === 'seed' ? 'a seed phrase' : 'a private key / WIF';
-    if (!state.unlocked) {
-      onboardHint.textContent = 'Create or unlock the vault to continue with ' + what + '.';
-      return;
-    }
-    var target = choice === 'seed' ? seedPhrase : importSecret;
-    if (target) {
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    }
-    onboardHint.textContent = choice === 'seed'
-      ? 'The seed phrase form is open below. The phrase stays in this tab and is never stored, sent or logged.'
-      : 'The private key / WIF form is open below. The key is encrypted in this browser vault and never sent to the server, logged or put in the URL.';
+    var active = choice === 'seed' ? 'seed' : 'key';
+    state.onboardChoice = active;
+    [
+      [onboardKey, 'key'],
+      [onboardSeed, 'seed']
+    ].forEach(function (pair) {
+      if (!pair[0]) return;
+      var selected = pair[1] === active;
+      pair[0].setAttribute('aria-selected', selected ? 'true' : 'false');
+      pair[0].setAttribute('tabindex', selected ? '0' : '-1');
+    });
+    if (onboardKeyPanel) onboardKeyPanel.hidden = active !== 'key';
+    if (onboardSeedPanel) onboardSeedPanel.hidden = active !== 'seed';
   }
 
-  function chooseOnboard(choice) {
-    state.onboardChoice = choice;
+  /* The inline vault block is a compact create/unlock step inside each panel.
+   * It is visible only when the vault is missing (create) or locked (unlock). */
+  function renderOnboardVault() {
+    var createMode = !state.record;
+    var unlockMode = !!state.record && !state.unlocked;
+    Object.keys(onboardVaultBlocks).forEach(function (kind) {
+      var blocks = onboardVaultBlocks[kind];
+      if (blocks.create) blocks.create.hidden = !createMode;
+      if (blocks.unlock) blocks.unlock.hidden = !unlockMode;
+    });
+  }
+
+  function chooseOnboard(choice, focusField) {
     applyOnboardChoice(choice);
+    if (!focusField) return;
+    var target = choice === 'seed' ? seedPhrase : importSecret;
+    if (target) target.focus({ preventScroll: true });
   }
 
-  if (onboardSeed) onboardSeed.addEventListener('click', function () { chooseOnboard('seed'); });
-  if (onboardKey) onboardKey.addEventListener('click', function () { chooseOnboard('key'); });
+  function moveOnboardTab(event) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' &&
+        event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    var order = ['key', 'seed'];
+    var current = event.currentTarget === onboardSeed ? 1 : 0;
+    var next = current;
+    if (event.key === 'ArrowLeft') next = (current + order.length - 1) % order.length;
+    else if (event.key === 'ArrowRight') next = (current + 1) % order.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = order.length - 1;
+    var tab = next === 0 ? onboardKey : onboardSeed;
+    if (tab) tab.focus();
+    chooseOnboard(order[next]);
+  }
+
+  [
+    [onboardKey, 'key'],
+    [onboardSeed, 'seed']
+  ].forEach(function (pair) {
+    if (!pair[0]) return;
+    pair[0].addEventListener('click', function () { chooseOnboard(pair[1], true); });
+    pair[0].addEventListener('keydown', moveOnboardTab);
+  });
+  applyOnboardChoice(state.onboardChoice);
 
   if (signStart) signStart.addEventListener('click', function () { startSignIn(); });
   if (signOut) signOut.addEventListener('click', function () { signOutNow(); });
@@ -1488,19 +1543,17 @@
   }
 
   /* ---------------------------------------------------------- create/unlock */
+  /* One implementation for the full cards and the compact inline blocks. */
 
-  createForm.addEventListener('submit', async function (event) {
-    event.preventDefault();
-    setError('wallet-create-error', '');
-    var pass = byId('wallet-create-pass').value;
-    var again = byId('wallet-create-pass2').value;
+  async function createVault(pass, again, errorId) {
+    setError(errorId, '');
     if (pass.length < 8) {
-      setError('wallet-create-error', 'Use a passphrase of at least 8 characters.');
-      return;
+      setError(errorId, 'Use a passphrase of at least 8 characters.');
+      return false;
     }
     if (pass !== again) {
-      setError('wallet-create-error', 'The two passphrases do not match.');
-      return;
+      setError(errorId, 'The two passphrases do not match.');
+      return false;
     }
     try {
       var record = await vault.createVaultRecord([], pass, { crypto: window.crypto });
@@ -1511,26 +1564,26 @@
       state.entries = [];
       showUnlocked();
       renderEntries();
-      clearInputs();
+      return true;
     } catch (err) {
-      setError('wallet-create-error', 'Cannot create the vault: ' + errorText(err));
+      setError(errorId, 'Cannot create the vault: ' + errorText(err));
+      return false;
     }
-  });
+  }
 
-  unlockForm.addEventListener('submit', async function (event) {
-    event.preventDefault();
-    setError('wallet-unlock-error', '');
-    var pass = byId('wallet-unlock-pass').value;
+  async function unlockVault(pass, errorId) {
+    setError(errorId, '');
     if (!pass) {
-      setError('wallet-unlock-error', 'Enter the vault passphrase.');
-      return;
+      setError(errorId, 'Enter the vault passphrase.');
+      return false;
     }
     try {
       var record = await readRecord();
       if (!record) {
         state.record = null;
-        showLocked('There is no vault in this browser. Create one or import an encrypted backup.');
-        return;
+        showLocked();
+        setError(errorId, 'There is no vault in this browser. Create one or import an encrypted backup.');
+        return false;
       }
       var opened = await vault.decryptVaultRecord(record, pass, { crypto: window.crypto });
       state.record = record;
@@ -1539,11 +1592,25 @@
       state.derived = {};
       state.generation += 1;
       showUnlocked();
-      byId('wallet-unlock-pass').value = '';
       renderEntries();
+      return true;
     } catch (err) {
-      setError('wallet-unlock-error', errorText(err));
+      setError(errorId, errorText(err));
+      return false;
     }
+  }
+
+  createForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var pass = byId('wallet-create-pass').value;
+    var again = byId('wallet-create-pass2').value;
+    if (await createVault(pass, again, 'wallet-create-error')) clearInputs();
+  });
+
+  unlockForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var pass = byId('wallet-unlock-pass').value;
+    if (await unlockVault(pass, 'wallet-unlock-error')) byId('wallet-unlock-pass').value = '';
   });
 
   /* ------------------------------------------------------------ save entries */
@@ -1589,42 +1656,88 @@
     return entry;
   }
 
-  importForm.addEventListener('submit', async function (event) {
-    event.preventDefault();
-    setError('wallet-add-error', '');
+  /* One import path for the form and the inline block: parse, derive, store. */
+  async function importKey(text, chainSlug, labelText, errorId) {
+    setError(errorId, '');
     if (!state.unlocked) {
-      setError('wallet-add-error', 'Unlock the vault first.');
-      return;
+      setError(errorId, 'Unlock the vault first.');
+      return null;
     }
-    var text = importSecret.value;
-    var chainSlug = importChain.value;
-    var label = importLabel.value.trim().slice(0, MAX_LABEL);
     var parsed;
     try {
       parsed = await parseSecret(text, chainSlug);
     } catch (err) {
-      setError('wallet-add-error', errorText(err));
-      return;
+      setError(errorId, errorText(err));
+      return null;
     }
     var derived;
     try {
       derived = await deriveAddress(parsed);
     } catch (err) {
-      setError('wallet-add-error', 'Address derivation failed, so the key was not stored: ' + errorText(err));
-      return;
+      setError(errorId, 'Address derivation failed, so the key was not stored: ' + errorText(err));
+      return null;
     }
-    var addedEntry;
     try {
-      addedEntry = await addParsedEntry(parsed, derived, label);
+      return await addParsedEntry(parsed, derived, labelText);
     } catch (err) {
-      setError('wallet-add-error', err.duplicate ? err.message : 'Cannot save the vault: ' + errorText(err));
-      return;
+      setError(errorId, err.duplicate ? err.message : 'Cannot save the vault: ' + errorText(err));
+      return null;
     }
+  }
+
+  async function importFromKeyPanel() {
+    var addedEntry = await importKey(importSecret.value, importChain.value, importLabel.value, 'wallet-add-error');
+    if (!addedEntry) return null;
     importSecret.value = '';
     importLabel.value = '';
     importChain.value = '';
     renderEntries();
     offerSignInForEntry(addedEntry);
+    return addedEntry;
+  }
+
+  importForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    await importFromKeyPanel();
+  });
+
+  /* Inline vault blocks: create or unlock the vault, then complete the panel's
+   * action immediately — no second click and no second crypto/password path. */
+  async function runOnboardVaultAction(kind, mode) {
+    var isKey = kind === 'key';
+    var errorId = isKey ? 'wallet-add-error' : 'wallet-seed-error';
+    var passId = 'wallet-' + kind + '-create-pass';
+    var pass2Id = 'wallet-' + kind + '-create-pass2';
+    var unlockId = 'wallet-' + kind + '-unlock-pass';
+    var ok;
+    if (mode === 'create') {
+      ok = await createVault(byId(passId).value, byId(pass2Id).value, errorId);
+    } else {
+      ok = await unlockVault(byId(unlockId).value, errorId);
+    }
+    if (!ok) return;
+    byId(passId).value = '';
+    byId(pass2Id).value = '';
+    byId(unlockId).value = '';
+    if (isKey) {
+      await importFromKeyPanel();
+    } else {
+      await addSeedKey(seedChain ? seedChain.value : '', seedLabel ? seedLabel.value : '', errorId);
+    }
+  }
+
+  [
+    ['key', 'create', 'wallet-key-create-form'],
+    ['key', 'unlock', 'wallet-key-unlock-form'],
+    ['seed', 'create', 'wallet-seed-create-form'],
+    ['seed', 'unlock', 'wallet-seed-unlock-form']
+  ].forEach(function (spec) {
+    var form = byId(spec[2]);
+    if (!form) return;
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      runOnboardVaultAction(spec[0], spec[1]);
+    });
   });
 
   /* ------------------------------------------------------- seed phrase actions */
@@ -1647,7 +1760,7 @@
 
   if (seedGenerate) {
     seedGenerate.addEventListener('click', async function () {
-      setError('wallet-add-error', '');
+      setError('wallet-seed-error', '');
       seedGenerate.disabled = true;
       try {
         await ensureSeedLibraries();
@@ -1655,7 +1768,7 @@
         await refreshSeedStrength();
         seedPhrase.focus();
       } catch (err) {
-        setError('wallet-add-error', 'Cannot generate a phrase: ' + errorText(err));
+        setError('wallet-seed-error', 'Cannot generate a phrase: ' + errorText(err));
       } finally {
         seedGenerate.disabled = false;
       }
@@ -1669,7 +1782,9 @@
   }
 
   if (seedAdd) {
-    seedAdd.addEventListener('click', function () { addSeedKey(); });
+    seedAdd.addEventListener('click', function () {
+      addSeedKey(seedChain ? seedChain.value : '', seedLabel ? seedLabel.value : '', 'wallet-seed-error');
+    });
   }
 
   /* Seed info popover (§3.14): an absolutely positioned card anchored to the
@@ -1726,7 +1841,7 @@
       renderEntries();
       renderSignIn();
     } catch (err) {
-      setError('wallet-add-error', 'Cannot save the vault: ' + errorText(err));
+      setError('wallet-panel-error', 'Cannot save the vault: ' + errorText(err));
     }
   }
 
@@ -1734,10 +1849,10 @@
     if (!state.unlocked) return;
     var label = value.trim().slice(0, MAX_LABEL);
     if (!label) {
-      setError('wallet-add-error', 'A label cannot be empty.');
+      setError('wallet-panel-error', 'A label cannot be empty.');
       return;
     }
-    setError('wallet-add-error', '');
+    setError('wallet-panel-error', '');
     var nextEntries = state.entries.map(function (item) {
       if (item.id !== entry.id) return item;
       return { id: item.id, chain: item.chain, label: label, secret_type: item.secret_type, secret: item.secret };
@@ -1746,7 +1861,7 @@
       await saveEntries(nextEntries, state.derived);
       renderEntries();
     } catch (err) {
-      setError('wallet-add-error', 'Cannot save the vault: ' + errorText(err));
+      setError('wallet-panel-error', 'Cannot save the vault: ' + errorText(err));
     }
   }
 
@@ -6121,6 +6236,7 @@
         setupCard.hidden = false;
         unlockCard.hidden = true;
         panel.hidden = true;
+        renderOnboardVault();
       }
     }).catch(function (err) {
       showUnavailable('Cannot read the vault database: ' + errorText(err) +

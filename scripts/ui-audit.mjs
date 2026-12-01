@@ -2893,10 +2893,13 @@ async function auditPage(args) {
   }
 
   if (route === "/cabinet/wallet") {
-    // The seed block lives in the unlocked vault panel; auditWalletSeed()
-    // creates/unlocks the vault before this runs. The page must say how strong
-    // the phrase is, offer a hover/focus estimate through the shared tooltip
-    // primitive and keep both actions on the 44px target scale.
+    // The seed block lives in the seed tab; auditWalletSeed() creates/unlocks
+    // the vault and auditWalletOnboarding() restores the key tab, so open the
+    // seed tab here before measuring. The page must say how strong the phrase
+    // is, offer a hover/focus estimate through the shared tooltip primitive and
+    // keep both actions on the 44px target scale.
+    const seedTab = document.getElementById("wallet-onboard-seed");
+    if (seedTab) seedTab.click();
     const strength = document.getElementById("wallet-seed-strength");
     const info = document.getElementById("wallet-seed-info");
     const generate = document.getElementById("wallet-seed-generate");
@@ -3691,6 +3694,19 @@ async function auditWalletSeed(cdp) {
         }
         return false;
       };
+      const seedTab = document.getElementById('wallet-onboard-seed');
+      const keyTab = document.getElementById('wallet-onboard-key');
+      const seedPanel = document.getElementById('wallet-onboard-seed-panel');
+      const keyTabDefault = Boolean(keyTab) && keyTab.getAttribute('aria-selected') === 'true';
+      if (!seedTab || !keyTab || !seedPanel) {
+        return { evidence: {}, problems: ['the onboarding seed tab is missing'] };
+      }
+      // The seed controls live in the seed panel; open that tab before measuring.
+      seedTab.click();
+      await sleep(50);
+      if (seedPanel.hidden) {
+        return { evidence: {}, problems: ['the seed tab did not open the seed panel'] };
+      }
       const strength = document.getElementById('wallet-seed-strength');
       const info = document.getElementById('wallet-seed-info');
       const generate = document.getElementById('wallet-seed-generate');
@@ -3700,6 +3716,7 @@ async function auditWalletSeed(cdp) {
         return { evidence: {}, problems: ['seed controls are missing'] };
       }
       const problems = [];
+      if (!keyTabDefault) problems.push('the key tab is not the default tab');
       const boxOf = (el) => {
         const box = el.getBoundingClientRect();
         return Math.round(box.width) + 'x' + Math.round(box.height);
@@ -3741,6 +3758,11 @@ async function auditWalletSeed(cdp) {
         problems.push('24-word strength line: ' + evidence.words24);
       }
       evidence.tooltip = info.getAttribute('data-tooltip');
+      // Restore the default tab so the onboarding scenario starts from it.
+      keyTab.click();
+      await sleep(50);
+      evidence.backToKey = keyTab.getAttribute('aria-selected') === 'true';
+      if (!evidence.backToKey) problems.push('the key tab did not reopen');
       return { evidence, problems };
     })()`,
     40000,
@@ -3749,10 +3771,12 @@ async function auditWalletSeed(cdp) {
 }
 
 async function auditWalletOnboarding(cdp) {
-  // The seed phrase and a single private key / WIF are both first-class.
-  // auditWalletSeed() leaves the vault unlocked; this scenario proves the two
-  // chips are the shared 44px control, that the key choice focuses the import
-  // form, and that both a WIF and a 64-hex key reach the vault from there.
+  // The seed phrase and a single private key / WIF are two real tabs, and the
+  // key tab is the default. Each panel holds its own form, so a first visit
+  // has the fields on screen. auditWalletSeed() leaves the vault unlocked;
+  // this scenario proves the tab contract, the key-first order, that the
+  // inline vault blocks stay hidden while unlocked, and that both a WIF and a
+  // 64-hex key reach the vault from the key panel.
   const result = await evaluate(
     cdp,
     `(async () => {
@@ -3770,36 +3794,80 @@ async function auditWalletOnboarding(cdp) {
       const shown = (el) => Boolean(el) && !el.hidden && el.getClientRects().length > 0;
       const problems = [];
       const evidence = {};
+      const tablist = document.querySelector('#wallet-onboarding [role="tablist"]');
       const seed = document.getElementById('wallet-onboard-seed');
       const key = document.getElementById('wallet-onboard-key');
-      const hint = document.getElementById('wallet-onboard-hint');
+      const keyPanel = document.getElementById('wallet-onboard-key-panel');
+      const seedPanel = document.getElementById('wallet-onboard-seed-panel');
+      const seedField = document.getElementById('wallet-seed-phrase');
       const form = document.getElementById('wallet-import-form');
       const secret = document.getElementById('wallet-secret');
       const chain = document.getElementById('wallet-chain');
       const label = document.getElementById('wallet-label');
-      if (!seed || !key || !hint || !form || !secret || !chain || !label) {
-        return { evidence, problems: ['the onboarding controls are missing'] };
+      const keyCreate = document.getElementById('wallet-key-create-form');
+      const keyUnlock = document.getElementById('wallet-key-unlock-form');
+      const seedCreate = document.getElementById('wallet-seed-create-form');
+      const seedUnlock = document.getElementById('wallet-seed-unlock-form');
+      if (!tablist || !seed || !key || !keyPanel || !seedPanel || !seedField || !form || !secret || !chain || !label) {
+        return { evidence, problems: ['the onboarding tab controls are missing'] };
       }
       evidence.copy = {
-        seed: seed.textContent.trim(),
         key: key.textContent.trim(),
-        hint: hint.textContent.trim(),
+        seed: seed.textContent.trim(),
       };
-      for (const [name, button] of [['seed', seed], ['key', key]]) {
-        const box = button.getBoundingClientRect();
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      evidence.tabIds = tabs.map((tab) => tab.id);
+      if (evidence.tabIds.join(',') !== 'wallet-onboard-key,wallet-onboard-seed') {
+        problems.push('tab order: ' + evidence.tabIds.join(','));
+      }
+      for (const [name, tab] of [['key', key], ['seed', seed]]) {
+        const box = tab.getBoundingClientRect();
         evidence[name] = {
-          classes: button.className,
-          pressed: button.getAttribute('aria-pressed'),
+          classes: tab.className,
+          selected: tab.getAttribute('aria-selected'),
           box: Math.round(box.width) + 'x' + Math.round(box.height),
         };
-        if (!button.classList.contains('chip')) problems.push(name + ' onboarding entry is not .chip');
-        if (Math.round(box.height) < floor) problems.push(name + ' onboarding entry is ' + evidence[name].box);
-        if (button.getAttribute('aria-pressed') !== 'false') {
-          problems.push(name + ' onboarding entry starts pressed');
-        }
+        if (!tab.classList.contains('chip')) problems.push(name + ' onboarding tab is not .chip');
+        if (Math.round(box.height) < floor) problems.push(name + ' onboarding tab is ' + evidence[name].box);
       }
       if (!/private key\\s*\\/\\s*WIF/i.test(evidence.copy.key)) {
         problems.push('key onboarding copy: ' + evidence.copy.key);
+      }
+      if (key.getAttribute('aria-selected') !== 'true' || seed.getAttribute('aria-selected') !== 'false') {
+        problems.push('the key tab is not selected by default');
+      }
+      if (!shown(keyPanel) || shown(seedPanel)) problems.push('the key panel is not the default panel');
+      if (!shown(form) || !shown(secret)) problems.push('the key form is not visible on the first visit');
+      for (const [name, block] of [['key create', keyCreate], ['key unlock', keyUnlock], ['seed create', seedCreate], ['seed unlock', seedUnlock]]) {
+        if (!block) problems.push('the inline ' + name + ' vault block is missing');
+        else if (shown(block)) problems.push('the inline ' + name + ' vault block is visible while unlocked');
+      }
+
+      // The seed tab switches panels and shows the phrase field on the spot.
+      seed.click();
+      await sleep(50);
+      evidence.seedTab = {
+        seedSelected: seed.getAttribute('aria-selected'),
+        keySelected: key.getAttribute('aria-selected'),
+        seedPanel: shown(seedPanel),
+        keyPanel: shown(keyPanel),
+        phrase: shown(seedField),
+      };
+      if (seed.getAttribute('aria-selected') !== 'true' || key.getAttribute('aria-selected') !== 'false') {
+        problems.push('the onboarding tabs are not exclusive');
+      }
+      if (!shown(seedPanel) || shown(keyPanel)) problems.push('the seed tab did not show the seed panel');
+      if (!shown(seedField)) problems.push('the seed form is not visible on the seed tab');
+
+      // ArrowLeft moves focus and selection back to the key tab.
+      seed.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+      await sleep(50);
+      evidence.keyboard = {
+        keySelected: key.getAttribute('aria-selected'),
+        focused: document.activeElement === key,
+      };
+      if (key.getAttribute('aria-selected') !== 'true' || document.activeElement !== key) {
+        problems.push('ArrowLeft did not move to the key tab');
       }
 
       // Warm the wasm core once: the first derivation in a fresh profile pays
@@ -3813,25 +3881,11 @@ async function auditWalletOnboarding(cdp) {
         problems.push('the wasm core did not load: ' + (err && err.message ? err.message : err));
       }
 
-      seed.click();
-      await sleep(50);
-      evidence.seedPressed = seed.getAttribute('aria-pressed');
-      if (!/seed phrase form is open/i.test(hint.textContent)) {
-        problems.push('seed choice did not point at the seed form: ' + hint.textContent);
-      }
       key.click();
       await sleep(50);
-      evidence.keyPressed = key.getAttribute('aria-pressed');
-      evidence.keyHint = hint.textContent.trim();
-      evidence.focused = document.activeElement === secret;
-      if (seed.getAttribute('aria-pressed') !== 'false' || key.getAttribute('aria-pressed') !== 'true') {
-        problems.push('the onboarding choice is not exclusive');
-      }
+      evidence.keyTab = { keySelected: key.getAttribute('aria-selected'), keyPanel: shown(keyPanel), form: shown(form) };
       if (!shown(form) || !shown(secret)) problems.push('the import form is not visible after the key choice');
-      if (!evidence.focused) problems.push('the key choice did not focus the import field');
-      if (!/never sent to the server|encrypted/i.test(evidence.keyHint)) {
-        problems.push('the key choice lost the safety copy: ' + evidence.keyHint);
-      }
+      if (!shown(keyPanel)) problems.push('the key tab did not show the key panel');
 
       // A mainnet WIF reaches the vault from the onboarding entry.
       secret.value = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn';
