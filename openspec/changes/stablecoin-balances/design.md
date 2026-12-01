@@ -75,8 +75,12 @@ zero.
 - A non-zero amount renders next to the native balance as "12.50 USDT"; a zero
   amount stays off the row. A failed read is shown as an error title, never as
   "0".
-- Stablecoins are priced at the existing $1.00 peg (the wallet's asset table
-  already does this); the USD total becomes native USD + stablecoin USD, and the
-  "has balance" counter counts an address funded only in USDT.
+- Stablecoins are priced the way the pages already price money: USDT uses the
+  explicit $1.00 peg (the same rule as the wallet's asset table and
+  `data/assets.json`), USDC uses the existing `USDCUSDT` ticker with the same
+  6-hour TTL as every other symbol. If the ticker is stale or missing, the
+  amount still renders but does not enter the USD total — a stale price is
+  never applied. The USD total becomes native USD + priced stablecoin USD, and
+  the "has balance" counter counts an address funded only in USDT.
 - Formatting goes through `RotorAmount` (BigInt), no page-local formatters, per
   the SSOT rules.
