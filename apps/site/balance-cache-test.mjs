@@ -414,6 +414,68 @@ const tests = [
       null,
     );
   }),
+
+  test("balanceOf calldata is the selector plus the 20-byte address, left-padded", () => {
+    assert.equal(
+      cache.evmBalanceOfData("0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"),
+      "0x70a08231" + "0".repeat(24) + "7e5f4552091a69125d5dfcb7b8c2659029395bdf",
+    );
+    assert.throws(() => cache.evmBalanceOfData("0x1234"), /20 bytes/);
+  }),
+
+  test("a 32-byte uint256 decodes exactly, a zero word is zero, junk is null", () => {
+    assert.equal(cache.parseUint256("0x" + "0".repeat(56) + "75bcd15"), "123456789");
+    assert.equal(cache.parseUint256("0x" + "0".repeat(64)), "0");
+    assert.equal(
+      cache.parseUint256("0x" + "f".repeat(64)),
+      "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    );
+    assert.equal(cache.parseUint256("0x" + "f".repeat(65)), null);
+    assert.equal(cache.parseUint256("0xzz"), null);
+    assert.equal(cache.parseUint256(null), null);
+  }),
+
+  test("Solana token accounts decode to raw and display amounts", () => {
+    const body = {
+      result: {
+        value: [
+          { account: { data: { parsed: { info: { tokenAmount: { amount: "1250000", uiAmountString: "1.25" } } } } } },
+          { account: { data: { parsed: { info: { tokenAmount: { amount: "0", uiAmountString: "0" } } } } } },
+        ],
+      },
+    };
+    assert.deepEqual(cache.parseSolanaTokenAccounts(body), [
+      { amount: "1250000", uiAmountString: "1.25" },
+      { amount: "0", uiAmountString: "0" },
+    ]);
+    assert.equal(cache.parseSolanaTokenAccounts({ result: { value: "no" } }), null);
+    assert.equal(cache.parseSolanaTokenAccounts(null), null);
+  }),
+
+  test("TRON constant and TonAPI jetton bodies decode to raw units", () => {
+    assert.equal(
+      cache.parseTronConstant({ constant_result: ["0x" + "0".repeat(56) + "4c4b40"] }),
+      "5000000",
+    );
+    assert.equal(cache.parseTronConstant({ constant_result: [] }), null);
+    assert.equal(cache.parseTronConstant({ error: "x" }), null);
+    assert.equal(cache.parseTonJettonBalance({ balance: "10000000" }), "10000000");
+    assert.equal(cache.parseTonJettonBalance({ balance: "lots" }), null);
+    assert.equal(cache.parseTonJettonBalance({ balance: "1", error: "x" }), null);
+  }),
+
+  test("positiveTokens keeps only non-zero stablecoin entries", () => {
+    const value = {
+      tokens: [
+        { symbol: "USDT", amount: "10000000", decimals: 6 },
+        { symbol: "USDC", amount: "0", decimals: 6 },
+        { symbol: "DAI", amount: "bad", decimals: 6 },
+        { symbol: "TUSD", error: "unavailable", decimals: 6 },
+      ],
+    };
+    assert.deepEqual(cache.positiveTokens(value).map((token) => token.symbol), ["USDT"]);
+    assert.deepEqual(cache.positiveTokens({}), []);
+  }),
 ];
 
 await Promise.all(tests);

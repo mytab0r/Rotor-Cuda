@@ -268,6 +268,19 @@
     return out;
   }
 
+  /* TRON addresses are Base58Check over `0x41 || 20-byte address || checksum`.
+   * The constant read needs the hex form (`visible:false`); the checksum is not
+   * needed for a read, only the first 21 bytes. One decoder for the key page
+   * and the shared providers: the directory fallback uses this function via
+   * the RotorKeyTools global. */
+  function tronHexAddress(text) {
+    var bytes = base58Decode(String(text == null ? '' : text).trim());
+    if (bytes.length !== 25 || bytes[0] !== 0x41) {
+      throw new Error('not a TRON mainnet address');
+    }
+    return bytesToHex(bytes.subarray(0, 21));
+  }
+
   /* Mainnet Wallet Import Format versions for the secp256k1 UTXO chains this
    * site derives. BCH uses the Bitcoin byte, so its WIF is identical to BTC's. */
   var WIF_VERSIONS = { bitcoin: 0x80, litecoin: 0xb0, dogecoin: 0x9e };
@@ -1058,11 +1071,47 @@
     });
   }
 
+  /* Stablecoin segments for the same line. A zero amount is never printed.
+   * A failed read stays off the visible line (it cannot be mistaken for a
+   * balance); `tokenErrorText` carries it in the row's title instead. */
+  function tokenLineParts(summary) {
+    var out = [];
+    var tokens = summary && Array.isArray(summary.tokens) ? summary.tokens : [];
+    tokens.forEach(function (token) {
+      if (!token || token.error) return;
+      var amount;
+      try {
+        amount = BigInt(token.amount == null ? 0 : token.amount);
+      } catch (err) {
+        return;
+      }
+      if (amount <= 0n) return;
+      out.push(formatAtomic({
+        amount: amount,
+        decimals: token.decimals,
+        symbol: token.symbol
+      }));
+    });
+    return out;
+  }
+
+  /* The failed-token title: one honest sentence per unavailable token. */
+  function tokenErrorText(summary) {
+    var out = [];
+    var tokens = summary && Array.isArray(summary.tokens) ? summary.tokens : [];
+    tokens.forEach(function (token) {
+      if (!token || !token.error) return;
+      out.push(String(token.symbol || 'token') + ' unavailable: ' + String(token.error));
+    });
+    return out.join('; ');
+  }
+
   /* The row text and the title are the same line: amount, tx count, nonce,
    * note and one relative time. */
   function balanceLine(summary, options) {
     var settings = options || {};
-    var parts = [formatAtomic(summary)];
+    var tokenParts = tokenLineParts(summary);
+    var parts = [formatAtomic(summary)].concat(tokenParts);
     if (summary && summary.txs !== null && summary.txs !== undefined) {
       parts.push(String(summary.txs) + ' tx');
     }
@@ -1070,8 +1119,12 @@
       parts.push('nonce ' + String(summary.nonce));
     }
     if (summary && summary.note) parts.push(String(summary.note));
-    if (settings.lastTxAge) parts.push('last ' + String(settings.lastTxAge));
-    else if (settings.age) parts.push(String(settings.age));
+    /* A stablecoin row stays on the desktop one-line band; its age is kept in
+     * the row title instead of widening the status cell. */
+    if (!tokenParts.length) {
+      if (settings.lastTxAge) parts.push('last ' + String(settings.lastTxAge));
+      else if (settings.age) parts.push(String(settings.age));
+    }
     return parts.join(' · ');
   }
 
@@ -1153,7 +1206,15 @@
       var group = groups[key] || (groups[key] = { funded: false, active: false, total: 0, done: 0 });
       group.total += 1;
       if (!row.checkable || row.state === 'ok' || row.state === 'err') group.done += 1;
-      if (row.state !== 'ok' || row.amount === null || row.amount === undefined) return;
+      if (row.state !== 'ok') return;
+      /* A row funded only in a stablecoin has a zero native amount; the
+       * caller marks it funded so it counts as a chain with a balance. */
+      if (row.funded === true) {
+        group.funded = true;
+        group.active = true;
+        return;
+      }
+      if (row.amount === null || row.amount === undefined) return;
       var amount;
       try {
         amount = BigInt(row.amount);
@@ -1343,9 +1404,16 @@
         return;
       }
       var base = tickerFor(row.symbol) || tickerFor(row.chain);
-      var scaled = base && Object.prototype.hasOwnProperty.call(table, base)
-        ? priceScaled(table[base])
-        : null;
+      var scaled = null;
+      /* USDT is priced at its explicit $1.00 peg, never through a ticker:
+       * the same rule the wallet asset table and data/assets.json use. USDC
+       * keeps the ordinary USDCUSDT ticker and is excluded when it is stale
+       * or missing (the caller does not pass a stale price). */
+      if (String(row.symbol == null ? '' : row.symbol).trim().toUpperCase() === 'USDT') {
+        scaled = 100000000n;
+      } else if (base && Object.prototype.hasOwnProperty.call(table, base)) {
+        scaled = priceScaled(table[base]);
+      }
       if (!base || scaled === null) {
         noPrice += 1;
         return;
@@ -1446,6 +1514,10 @@
     parseSochainBalance: parseSochainBalance,
     formatAtomic: formatAtomic,
     balanceLine: balanceLine,
+    tokenLineParts: tokenLineParts,
+    tokenErrorText: tokenErrorText,
+    base58Decode: base58Decode,
+    tronHexAddress: tronHexAddress,
     tickerFor: tickerFor,
     tickerList: tickerList,
     priceRequestUrl: priceRequestUrl,

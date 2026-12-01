@@ -977,6 +977,39 @@ assertEqual(
   "a provider note is part of the same line"
 );
 
+// Stablecoins ride the same line: a non-zero amount is printed, a zero is not,
+// and a failed read is an explicit segment (never a fake zero).
+assertEqual(
+  tools.balanceLine({
+    amount: 0n,
+    decimals: 6,
+    symbol: "TRX",
+    txs: 2,
+    tokens: [
+      { symbol: "USDT", amount: "12500000", decimals: 6 },
+      { symbol: "USDC", amount: "0", decimals: 6 },
+      { symbol: "DAI", decimals: 6, error: "unexpected response" },
+    ],
+  }),
+  "0 TRX · 12.5 USDT · 2 tx",
+  "only non-zero token amounts are printed; a failed token stays off the line"
+);
+assertEqual(
+  tools.tokenErrorText({
+    tokens: [
+      { symbol: "USDT", amount: "1", decimals: 6 },
+      { symbol: "DAI", decimals: 6, error: "unexpected response" },
+    ],
+  }),
+  "DAI unavailable: unexpected response",
+  "the failed token is named in the row title"
+);
+assertEqual(
+  tools.tronHexAddress("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"),
+  "41a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+  "the TRON USDT contract decodes to its 41-hex form"
+);
+
 // ------------------------------------------------------ both-curve row merge
 // The donor derives every 32-byte value on both curves, so the key page table
 // always carries the secp256k1 rows (plus the JS CashAddr/uncompressed rows)
@@ -1095,6 +1128,33 @@ assert(fiat.cents === 9000050n, `priced total is 9000050 cents, got ${fiat.cents
 assert(tools.formatUsd(fiat.cents) === "$90,000.50", `formatted ${tools.formatUsd(fiat.cents)}`);
 assert(tools.formatUsd(123456789n) === "$1,234,567.89", "thousands separators");
 assert(tools.formatUsd(0n) === "$0.00", "zero dollars");
+
+// Stablecoins: USDT enters at the explicit $1.00 peg; USDC needs its ticker.
+const stableTotal = tools.fiatTotals(
+  [
+    { chain: "tron", symbol: "USDT", amount: "10000000", decimals: 6 },
+    { chain: "ethereum", symbol: "ETH", amount: "1000000000000000000", decimals: 18 },
+  ],
+  { ETH: "3000" },
+);
+assert(stableTotal.included === 2, `USDT and native rows are both priced, got ${stableTotal.included}`);
+assert(stableTotal.cents === 301000n, `$3,010.00 total, got ${stableTotal.cents}`);
+assert(
+  tools.fiatTotals([{ symbol: "USDC", amount: "1000000", decimals: 6 }], {}).included === 0,
+  "USDC without a fresh ticker price is excluded, never counted at zero",
+);
+
+// A chain funded only in USDT counts as funded and active.
+const stableCounters = tools.balanceCounters(
+  [
+    { chain: "tron", state: "ok", amount: "0", active: false, funded: true, checkable: true, visible: true },
+    { chain: "eth", state: "ok", amount: "0", active: false, funded: false, checkable: true, visible: true },
+  ],
+  18,
+);
+assert(stableCounters.withBalance === 1, `a USDT-only address has a balance, got ${stableCounters.withBalance}`);
+assert(stableCounters.activeChains === 1, "a USDT-only address is active");
+assert(stableCounters.checked === 2, "both rows are checked");
 
 // Cache: fresh inside six hours, stale at the boundary, missing without prices.
 const TTL = 6 * 60 * 60 * 1000;

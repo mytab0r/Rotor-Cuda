@@ -70,6 +70,21 @@ A token call that fails sets an error for that token only; the native balance
 stays whatever it was, and the row shows the token as unavailable instead of
 zero.
 
+The directory batch is bounded by what each endpoint accepts. The coordinator's
+`/api/v1/chain/tron/addresses` answers native balances only and takes no
+contract argument, and TonAPI has no bulk jetton endpoint, so TRON token reads
+run only on the per-address path (five addresses or fewer, where one
+`triggerconstantcontract` per token is bounded) and a TRON batch page keeps
+native-only rows; the TON directory is native-only for the same reason, while
+the key page reads its USDT through TonAPI. EVM and Solana carry their token
+reads inside one JSON-RPC batch for the whole page, and no path fans a page out
+to one HTTP request per address per token. Solana's `getTokenAccountsByOwner`
+is an indexed method on both declared keyless RPCs (publicnode answers 400 and
+asks for a personal token; the official host answers the browser with 403), so
+the row marks those stablecoins unavailable instead of inventing zero — the
+read is implemented and test-covered and works on a provider that serves the
+method.
+
 ## D3. Display and money
 
 - A non-zero amount renders next to the native balance as "12.50 USDT"; a zero

@@ -15,12 +15,12 @@
     {
       "source": "apps/site/balance-cache.js",
       "target": "web/public/balance-cache.js",
-      "sha256": "3f21181b849e44522b9ffdc9aea2a90e0baaf7ba44c701b20823c7f82a6c45cd"
+      "sha256": "baa1f8caf1f2d6e732c83a0c6cae7013f1bad4963460a9ea001afbd0fe3d9d6c"
     },
     {
       "source": "apps/site/balance-providers.js",
       "target": "web/public/balance-providers.js",
-      "sha256": "5d701189ed0676459c2322fd43a7e31477993a31fdbad0ec4a017e593010fdc3"
+      "sha256": "9cfbadbcf004e8e7577c08041fb75bcfd26ff83f13a4b57664a3e419e584900b"
     },
     {
       "source": "apps/site/chains.generated.js",
@@ -50,7 +50,7 @@
     {
       "source": "apps/site/key-tools.js",
       "target": "web/public/key-tools.js",
-      "sha256": "c632284e18a212b2cf61fbaab956918d78b673f46b3bbabaab762c360b242746"
+      "sha256": "7b286d45fe262b043250898f1b2cf66c34e50f39c2d08f74ca5f21b95baee16d"
     },
     {
       "source": "apps/site/rotor_wasm.wasm",
@@ -65,7 +65,7 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "8632b75514cafb74bf65a66ff590448163088b840c12a88821ffaadcfe9f2537"
+      "sha256": "32732b64bb46e6b5f31c7e988aef8944e50c7304af7b5ff18da0edd12704ff53"
     },
     {
       "source": "apps/site/site.js",
