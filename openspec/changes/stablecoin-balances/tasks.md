@@ -2,16 +2,16 @@
 
 ## 1. SSOT and generation
 
-- [ ] Add a `tokens` list to every chain in `data/chains.json` that has an
+- [x] Add a `tokens` list to every chain in `data/chains.json` that has an
   official USDT or USDC: `{symbol, address, decimals}`; TRON reuses the
   contracts already present under `swap.tokens` through one list, not two.
-- [ ] `scripts/gen-ssot.mjs` validates each token: non-empty address in the
-  chain's own format, `decimals` an integer 0..30, no duplicate symbol-address
-  pair, and a `stablecoin` flag only on USDT/USDC; it emits the list to
+- [x] `scripts/gen-ssot.mjs` validates each token: non-empty address in the
+  chain's own format, `decimals` an integer 0..18, no duplicate symbol-address
+  pair, and a symbol from the USDT/USDC set; it emits the list to
   `apps/site/chains.generated.js`.
-- [ ] `node scripts/gen-ssot.mjs --check` stays green; `data/vendor.lock.json`
+- [x] `node scripts/gen-ssot.mjs --check` stays green; `data/vendor.lock.json`
   refreshed with `--vendor-lock`.
-- [ ] Tests: a token with a malformed address, a duplicate entry and a wrong
+- [x] Tests: a token with a malformed address, a duplicate entry and a wrong
   decimals value each fail generation with a named error.
 
 ## 2. Key page (`/key/<hex>`)

@@ -9,7 +9,13 @@ answer).
 
 ## Unreleased
 
-Nothing yet.
+### Site
+
+- Every chain row on `/key/<hex>` and in the private-key and mnemonic
+  directories now shows the address’s **USDT and USDC** balances on networks
+  that have a stablecoin contract, not only the native coin. The amounts count
+  toward the USD total; a provider that cannot answer marks that token
+  unavailable instead of zero. (ROT-569)
 
 ## 2.7.0 — 2026-11-25
 
