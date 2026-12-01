@@ -2455,7 +2455,7 @@
    * is derived by the WASM core and read with one unindexed
    * `getMultipleAccounts` request, never the indexed
    * `getTokenAccountsByOwner` the public RPCs refuse. */
-  async function fetchSolanaTokens(address, tokens) {
+  async function fetchSolanaTokens(address, tokens, signal) {
     var shared = window.RotorBalanceProviders;
     if (!shared || typeof shared.solanaTokenReads !== 'function') {
       return tokens.map(function (token) {
@@ -2466,7 +2466,7 @@
         };
       });
     }
-    var results = await shared.solanaTokenReads(SOLANA_RPC_URLS, [address], tokens);
+    var results = await shared.solanaTokenReads(SOLANA_RPC_URLS, [address], tokens, { signal: signal });
     return results[address];
   }
 
@@ -2474,7 +2474,7 @@
     var result = await fetchSolanaNative(address, signal);
     var tokens = chainTokens('solana');
     if (tokens.length) {
-      result.summary.tokens = await fetchSolanaTokens(address, tokens);
+      result.summary.tokens = await fetchSolanaTokens(address, tokens, signal);
     }
     return result;
   }

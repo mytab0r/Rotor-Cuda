@@ -41,4 +41,6 @@ The derivation runs in the WASM core (`solana_ata`), the batching and decoding
 in `balance-providers.js`; `/key` and both directories consume the provider, so
 no page carries its own copy. A JSON decoding failure, a wrong mint, a wrong
 program owner and a request error each name the token as unavailable with the
-reason in the title.
+reason in the title. The expected mint bytes are produced by the existing
+`base58Decode` in `key-tools.js`, not by a second Base58 or crypto
+implementation.

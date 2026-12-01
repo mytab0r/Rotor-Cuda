@@ -258,7 +258,8 @@
     try {
       mintBlob = tools.upload(wasm, String(mint));
       var packed = wasm.solana_ata(ownerBlob.pointer, ownerBlob.length, mintBlob.pointer, mintBlob.length);
-      var value = typeof packed === 'bigint' ? packed : BigInt(packed >>> 0);
+      if (typeof packed !== 'bigint') throw new Error('unexpected ABI reply');
+      var value = packed;
       var pointer = Number((value >> 32n) & 0xffffffffn) >>> 0;
       var length = Number(value & 0xffffffffn) >>> 0;
       if (!pointer || !length) throw new Error('The calculation core could not allocate the ATA reply.');
@@ -334,7 +335,8 @@
    * answers a browser 403, publicnode is the working fallback). The response
    * is one entry per requested account in the SAME ORDER, a `null` for an
    * account that does not exist. */
-  async function solanaAccountValues(urls, addresses) {
+  async function solanaAccountValues(urls, addresses, options) {
+    var signal = options && options.signal ? options.signal : null;
     var body = {
       jsonrpc: '2.0',
       id: 1,
@@ -344,11 +346,13 @@
     var lastError = null;
     for (var index = 0; index < urls.length; index += 1) {
       try {
-        var data = await requestJson(urls[index], {
+        var init = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
-        });
+        };
+        if (signal) init.signal = signal;
+        var data = await requestJson(urls[index], init);
         if (data && data.error && data.error.message) throw new Error(data.error.message);
         var values = data && data.result && data.result.value;
         if (!Array.isArray(values) || values.length !== addresses.length) {
@@ -356,6 +360,7 @@
         }
         return values;
       } catch (err) {
+        if (signal && signal.aborted) throw err;
         lastError = err;
       }
     }
@@ -365,7 +370,8 @@
   /* Derive every (owner, mint) ATA, then read the unique accounts in chunks of
    * 100. A derivation or account failure marks that token only; the native
    * balance is untouched. */
-  async function solanaTokenReads(urls, unique, tokens) {
+  async function solanaTokenReads(urls, unique, tokens, options) {
+    var signal = options && options.signal ? options.signal : null;
     var results = {};
     unique.forEach(function (address) {
       results[address] = tokens.map(tokenEntry);
@@ -384,6 +390,7 @@
     });
     var spots = [];
     for (var addressIndex = 0; addressIndex < unique.length; addressIndex += 1) {
+      if (signal && signal.aborted) throw signal.reason || new Error('Aborted');
       for (var tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
         var entry = results[unique[addressIndex]][tokenIndex];
         if (!mints[tokenIndex]) {
@@ -409,8 +416,9 @@
       var chunk = chunks[chunkIndex];
       var values;
       try {
-        values = await solanaAccountValues(urls, chunk);
+        values = await solanaAccountValues(urls, chunk, options);
       } catch (err) {
+        if (signal && signal.aborted) throw err;
         var message = errorMessage(err);
         chunk.forEach(function (ata) {
           byAta[ata].forEach(function (spot) {
