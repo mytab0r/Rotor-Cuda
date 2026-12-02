@@ -2,6 +2,10 @@
  * test. This file is pure: it never touches the DOM, IndexedDB, the URL, the
  * console or the network, and it keeps no module-level secret state.
  *
+ * It also owns the pure admission rules of the all-network key import: mapping
+ * the derivation reports onto the wallet chain table, the per-chain duplicate
+ * rule, the secret form each chain stores and the one-line import report.
+ *
  * Record format (version 1):
  *   {
  *     version: 1,
@@ -244,6 +248,151 @@
     return { entries: canonicalEntries(data.entries) };
   }
 
+  /* ----------------------------------------------- all-network import */
+
+  /* The all-network import keeps the vault-entry rules pure and testable:
+   * map the derivation reports onto the wallet chain table, decide whether a
+   * per-chain candidate duplicates a stored entry, pick the secret form a
+   * chain is stored with, and format the one-line report. */
+
+  function bytesToHex(bytes) {
+    var list = bytes || [];
+    var hex = '';
+    for (var i = 0; i < list.length; i += 1) {
+      var part = list[i].toString(16);
+      hex += part.length === 1 ? '0' + part : part;
+    }
+    return hex;
+  }
+
+  function findReportRow(report, id) {
+    var rows = report && Array.isArray(report.addresses) ? report.addresses : [];
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i] && rows[i].id === id) return rows[i];
+    }
+    return null;
+  }
+
+  /* `reports` is keyed "curve:network" and holds a raw derive_report result
+   * (or `{error}` when that report failed). `overrides` can pin a chain's
+   * address id and network — a WIF's native chain keeps the format its
+   * version byte selected. Each returned entry carries the address plus the
+   * chain-table fields the caller needs to build a vault entry. A chain with
+   * no report, no matching row or a derivation error lands in `skipped` with
+   * a reason; it is never guessed or silently dropped. */
+  function mapDerivationToChains(chains, reports, overrides) {
+    var list = Array.isArray(chains) ? chains : [];
+    var byKey = reports && typeof reports === 'object' ? reports : {};
+    var pins = overrides && typeof overrides === 'object' ? overrides : {};
+    var entries = [];
+    var skipped = [];
+    list.forEach(function (chain) {
+      if (!chain || !chain.slug) return;
+      var pin = pins[chain.slug] || {};
+      var curve = Number(chain.curve) || 0;
+      var network = pin.network !== undefined ? pin.network : Number(chain.network) || 0;
+      var addressId = pin.addressId || chain.addressId || '';
+      var label = chain.label || chain.slug;
+      function skip(reason) {
+        skipped.push({ chain: chain.slug, label: label, reason: reason });
+      }
+      var report = byKey[curve + ':' + network];
+      if (!report || typeof report !== 'object') {
+        skip('no derivation report');
+        return;
+      }
+      if (typeof report.error === 'string' && report.error) {
+        skip(report.error);
+        return;
+      }
+      var address = '';
+      var rowLabel = '';
+      if (addressId === 'ton') {
+        if (!report.ton_address) {
+          skip(report.ton_error || 'TON address was not derived');
+          return;
+        }
+        address = report.ton_address;
+        rowLabel = 'TON wallet v4R2';
+      } else {
+        var row = findReportRow(report, addressId);
+        if (!row || typeof row.address !== 'string' || !row.address) {
+          skip('no "' + addressId + '" address in the report');
+          return;
+        }
+        address = row.address;
+        rowLabel = row.label || addressId;
+      }
+      var evm = findReportRow(report, 'evm');
+      entries.push({
+        chain: chain.slug,
+        label: label,
+        addressId: addressId,
+        address: address,
+        rowLabel: rowLabel,
+        curve: curve,
+        network: network,
+        evmAddress: evm && typeof evm.address === 'string' ? evm.address : ''
+      });
+    });
+    return { entries: entries, skipped: skipped };
+  }
+
+  /* The secret a chain's vault entry stores. The WIF's own chain keeps the
+   * WIF (so it re-parses exactly as the single-chain import does); every
+   * other chain stores the scalar as hex, which is also what a hex import
+   * stores. */
+  function importSecretForChain(source, chainSlug) {
+    if (!source) return null;
+    if (source.secret_type === 'wif' && source.chain === chainSlug) {
+      return { secret_type: 'wif', secret: source.secret };
+    }
+    var hex = typeof source.secret === 'string' && /^[0-9a-f]{64}$/.test(source.secret)
+      ? source.secret
+      : bytesToHex(source.key);
+    return { secret_type: 'hex', secret: hex };
+  }
+
+  /* Mirrors addParsedEntry's duplicate rule: the same chain plus either the
+   * same stored secret or the same cached derived address. */
+  function isDuplicateImport(candidate, entries, derived) {
+    if (!candidate) return false;
+    var list = Array.isArray(entries) ? entries : [];
+    var cache = derived && typeof derived === 'object' ? derived : {};
+    for (var i = 0; i < list.length; i += 1) {
+      var entry = list[i];
+      if (!entry || entry.chain !== candidate.chain) continue;
+      if (candidate.secret != null && entry.secret === candidate.secret) return true;
+      var cached = cache[entry.id];
+      if (cached && candidate.address && cached.address === candidate.address) return true;
+    }
+    return false;
+  }
+
+  function countOf(value) {
+    if (Array.isArray(value)) return value.length;
+    var number = Number(value);
+    return number > 0 ? number : 0;
+  }
+
+  /* "Added 14 networks · 2 already in the vault · XRP not derivable from this
+   * key". The failure list names chains, never key material. */
+  function formatImportSummary(report) {
+    var source = report && typeof report === 'object' ? report : {};
+    var added = countOf(source.added);
+    var skipped = countOf(source.skipped);
+    var failed = Array.isArray(source.failed) ? source.failed : [];
+    var parts = ['Added ' + added + (added === 1 ? ' network' : ' networks')];
+    if (skipped) parts.push(skipped + ' already in the vault');
+    if (failed.length) {
+      var names = failed.map(function (item) {
+        return item && (item.label || item.chain) ? (item.label || item.chain) : String(item);
+      });
+      parts.push(names.join(', ') + ' not derivable from this key');
+    }
+    return parts.join(' · ');
+  }
+
   /** Export exactly the encrypted record. No plaintext or derived data is
    * included. The result is base64 text so it survives files and chat apps. */
   function exportVaultBlob(record) {
@@ -279,6 +428,10 @@
     createVaultRecord: createVaultRecord,
     decryptVaultRecord: decryptVaultRecord,
     exportVaultBlob: exportVaultBlob,
-    importVaultBlob: importVaultBlob
+    importVaultBlob: importVaultBlob,
+    mapDerivationToChains: mapDerivationToChains,
+    importSecretForChain: importSecretForChain,
+    isDuplicateImport: isDuplicateImport,
+    formatImportSummary: formatImportSummary
   };
 });

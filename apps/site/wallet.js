@@ -240,6 +240,8 @@
     Array.prototype.forEach.call(importChain.options, function (option) {
       seedChain.appendChild(option.cloneNode(true));
     });
+    /* Both tabs default to every supported network. */
+    seedChain.value = 'all';
   }
 
   /* Security status: reviewed advisories that touch a chain in this vault.
@@ -883,12 +885,13 @@
   async function addSeedKey(chainSlug, labelText, errorId) {
     errorId = errorId || 'wallet-seed-error';
     setError(errorId, '');
+    clearImportSummary('wallet-seed-summary');
     if (!state.unlocked) {
       setError(errorId, 'Unlock the vault first.');
       return;
     }
     if (!chainSlug) {
-      setError(errorId, 'Choose a chain for the derived key.');
+      setError(errorId, 'Choose all supported networks or one chain for the derived key.');
       return;
     }
     var info;
@@ -900,6 +903,10 @@
     }
     if (!info.ok) {
       setError(errorId, info.message || 'Paste a valid BIP39 phrase first.');
+      return;
+    }
+    if (chainSlug === 'all') {
+      await addSeedAll(info, labelText, errorId);
       return;
     }
     var path = window.RotorSeedCrypto.seedPathFor(chainSlug);
@@ -941,6 +948,63 @@
     resetSeedPhrase();
     renderEntries();
     if (addedEntry) offerSignInForEntry(addedEntry);
+  }
+
+  /* The all-networks seed import walks the existing BIP44 presets, derives one
+   * entry per chain and stores them in one vault write. A chain without a
+   * preset is named in the summary, not dropped. */
+  async function addSeedAll(info, labelText, errorId) {
+    var supported = [];
+    var failed = [];
+    CHAINS.forEach(function (chain) {
+      if (window.RotorSeedCrypto.seedPathFor(chain.slug)) supported.push(chain);
+      else failed.push({ chain: chain.slug, label: chain.label, reason: 'no BIP44 preset' });
+    });
+    seedAdd.disabled = true;
+    var report;
+    try {
+      var seed = await window.RotorSeedCrypto.bip39Seed(info.phrase, '');
+      var items = [];
+      for (var i = 0; i < supported.length; i += 1) {
+        var chain = supported[i];
+        try {
+          var path = window.RotorSeedCrypto.seedPathFor(chain.slug);
+          var keyHex = await window.RotorSeedCrypto.bip32PrivateKey(seed, path, seedPubkeyFor);
+          var parsed = {
+            chain: chain.slug,
+            curve: chain.curve,
+            addressId: chain.addressId,
+            network: chain.network || 0,
+            key: hexToBytes(keyHex),
+            secret_type: 'hex',
+            secret: keyHex
+          };
+          var derived = await deriveAddress(parsed);
+          items.push({ parsed: parsed, derived: derived, label: labelText });
+        } catch (err) {
+          failed.push({ chain: chain.slug, label: chain.label, reason: errorText(err) });
+        }
+      }
+      report = await addParsedEntries(items);
+    } catch (err) {
+      setError(errorId, 'Cannot save the vault: ' + errorText(err));
+      seedAdd.disabled = false;
+      return;
+    }
+    report.failed = failed.concat(report.failed || []);
+    showImportSummary('wallet-seed-summary', report);
+    if (!report.addedEntries.length) {
+      seedAdd.disabled = false;
+      return;
+    }
+    if (seedLabel) seedLabel.value = '';
+    resetSeedPhrase();
+    renderEntries();
+    var first = report.addedEntries.filter(function (entry) {
+      var spec = chainSpec(entry.chain);
+      return spec && spec.curve === 0;
+    })[0] || report.addedEntries[0];
+    if (first) offerSignInForEntry(first);
   }
 
   /* ------------------------------------------------------------- key parsing */
@@ -1020,13 +1084,28 @@
   }
 
   /* Turn an imported secret into the derivation request. The WIF version
-   * chooses the chain and address row; hex always needs an explicit chain. */
+   * chooses its native chain and address row; hex needs a chain, or "all" to
+   * derive every supported network from the one scalar. */
   async function parseSecret(text, chainSlug) {
     var value = text.trim();
     if (!value) throw new Error('Paste a WIF or a 64-character hex key.');
     var hexMatch = /^(?:0x)?([0-9a-fA-F]{64})$/.exec(value);
     if (hexMatch) {
-      if (!chainSlug) throw new Error('Choose the chain for a hex key.');
+      if (!chainSlug) throw new Error('Choose a chain or all supported networks for a hex key.');
+      var key = hexToBytes(hexMatch[1].toLowerCase());
+      var secret = hexMatch[1].toLowerCase();
+      if (chainSlug === 'all') {
+        return {
+          chain: null,
+          curve: null,
+          addressId: null,
+          network: 0,
+          key: key,
+          secret_type: 'hex',
+          secret: secret,
+          all: true
+        };
+      }
       var spec = chainSpec(chainSlug);
       if (!spec) throw new Error('Unsupported chain.');
       return {
@@ -1034,9 +1113,9 @@
         curve: spec.curve,
         addressId: spec.addressId,
         network: spec.network || 0,
-        key: hexToBytes(hexMatch[1].toLowerCase()),
+        key: key,
         secret_type: 'hex',
-        secret: hexMatch[1].toLowerCase()
+        secret: secret
       };
     }
     if (value.length < WIF_MIN_LENGTH || value.length > WIF_MAX_LENGTH || !/^[1-9A-HJ-NP-Za-km-z]+$/.test(value)) {
@@ -1051,7 +1130,9 @@
       network: target.network || 0,
       key: wif.key,
       secret_type: 'wif',
-      secret: value
+      secret: value,
+      compressed: wif.compressed,
+      all: chainSlug === 'all'
     };
   }
 
@@ -1125,6 +1206,155 @@
       }
     }
     return '';
+  }
+
+  /* ------------------------------------------------- all-network import */
+
+  /* Derive every wallet chain from one scalar. The reports are cached per
+   * curve and network; a report that fails only marks its chains as not
+   * derivable. TON has no row id in the chain table: its address comes from
+   * the existing ton.address(ed_pubkey) step. */
+  async function deriveAll(parsed) {
+    var wasm = await loadWasm();
+    var reports = {};
+    function reportFor(curve, network) {
+      var slot = curve + ':' + (network || 0);
+      if (reports[slot]) return reports[slot];
+      try {
+        reports[slot] = deriveReport(wasm, parsed.key, curve, network || 0);
+      } catch (err) {
+        reports[slot] = { error: errorText(err) };
+      }
+      return reports[slot];
+    }
+    reportFor(0, 0);
+    var ed = reportFor(1, 0);
+    CHAINS.forEach(function (chain) { reportFor(chain.curve, chain.network || 0); });
+    if (CHAIN_BY_SLUG.ton) {
+      try {
+        if (ed.error) throw new Error(ed.error);
+        if (!ed.ed_pubkey) throw new Error('The derivation core returned no ed25519 public key.');
+        var ton = await loadTon();
+        var address = await ton.address(ed.ed_pubkey);
+        if (!address) throw new Error('TON address derivation returned an empty value.');
+        ed.ton_address = address;
+      } catch (err) {
+        ed.ton_error = errorText(err);
+      }
+    }
+    /* A WIF's native chain keeps the address row its version byte selected
+     * (an uncompressed Bitcoin WIF is legacy); every other chain uses the
+     * chain table. */
+    var overrides = {};
+    if (parsed.secret_type === 'wif' && parsed.chain) {
+      overrides[parsed.chain] = { addressId: parsed.addressId, network: parsed.network || 0 };
+    }
+    return vault.mapDerivationToChains(CHAINS, reports, overrides);
+  }
+
+  function allImportParsed(source, entry) {
+    var secret = vault.importSecretForChain(source, entry.chain);
+    var native = source.secret_type === 'wif' && source.chain === entry.chain;
+    return {
+      chain: entry.chain,
+      curve: entry.curve,
+      addressId: entry.addressId,
+      network: entry.network || 0,
+      key: source.key,
+      secret_type: secret.secret_type,
+      secret: secret.secret,
+      compressed: native && typeof source.compressed === 'boolean' ? source.compressed : null
+    };
+  }
+
+  /* Store one candidate per chain in a single vault write. Duplicates are
+   * counted per chain; the rest still land. */
+  async function addParsedEntries(items) {
+    var report = { added: 0, addedEntries: [], skipped: [], failed: [] };
+    var fresh = [];
+    items.forEach(function (item) {
+      var candidate = {
+        chain: item.parsed.chain,
+        secret: item.parsed.secret,
+        address: item.derived.address
+      };
+      if (vault.isDuplicateImport(candidate, state.entries, state.derived)) {
+        report.skipped.push(item.parsed.chain);
+        return;
+      }
+      fresh.push(item);
+    });
+    if (!fresh.length) return report;
+    var nextEntries = state.entries.slice();
+    var nextDerived = {};
+    Object.keys(state.derived).forEach(function (id) { nextDerived[id] = state.derived[id]; });
+    fresh.forEach(function (item) {
+      var parsed = item.parsed;
+      var label = String(item.label || '').trim().slice(0, MAX_LABEL);
+      var entry = {
+        id: randomId(),
+        chain: parsed.chain,
+        label: label || chainLabel(parsed.chain) + ' key',
+        secret_type: parsed.secret_type,
+        secret: parsed.secret
+      };
+      nextEntries.push(entry);
+      nextDerived[entry.id] = item.derived;
+      if (item.derived.evmAddress) state.evmAddresses[entry.id] = item.derived.evmAddress;
+      report.addedEntries.push(entry);
+    });
+    await saveEntries(nextEntries, nextDerived);
+    report.added = fresh.length;
+    return report;
+  }
+
+  function clearImportSummary(id) {
+    var element = byId(id);
+    if (!element) return;
+    element.textContent = '';
+    element.hidden = true;
+  }
+
+  function showImportSummary(id, report) {
+    var element = byId(id);
+    if (!element) return;
+    element.textContent = vault.formatImportSummary(report);
+    element.hidden = false;
+  }
+
+  async function importAllNetworks(parsed, labelText, errorId, summaryId) {
+    var plan;
+    try {
+      plan = await deriveAll(parsed);
+    } catch (err) {
+      setError(errorId, 'Address derivation failed, so the key was not stored: ' + errorText(err));
+      return null;
+    }
+    var items = plan.entries.map(function (entry) {
+      return {
+        parsed: allImportParsed(parsed, entry),
+        derived: {
+          address: entry.address,
+          chain: entry.chain,
+          id: entry.addressId,
+          label: entry.rowLabel,
+          evmAddress: entry.evmAddress || '',
+          compressed: parsed.secret_type === 'wif' && parsed.chain === entry.chain &&
+            typeof parsed.compressed === 'boolean' ? parsed.compressed : null
+        },
+        label: labelText
+      };
+    });
+    var report;
+    try {
+      report = await addParsedEntries(items);
+    } catch (err) {
+      setError(errorId, 'Cannot save the vault: ' + errorText(err));
+      return null;
+    }
+    report.failed = plan.skipped;
+    showImportSummary(summaryId, report);
+    return report;
   }
 
   /* ------------------------------------------------- monitor account sign-in */
@@ -1381,9 +1611,9 @@
   function clearInputs() {
     importSecret.value = '';
     importLabel.value = '';
-    importChain.value = '';
+    importChain.value = 'all';
     if (seedPhrase) seedPhrase.value = '';
-    if (seedChain) seedChain.value = '';
+    if (seedChain) seedChain.value = 'all';
     if (seedLabel) seedLabel.value = '';
     [
       'wallet-create-pass', 'wallet-create-pass2', 'wallet-unlock-pass',
@@ -1654,12 +1884,11 @@
    * derived from a phrase. Returns the new entry; throws a tagged error for a
    * duplicate and a plain error when the vault cannot be saved. */
   async function addParsedEntry(parsed, derived, labelText) {
-    var duplicate = state.entries.some(function (entry) {
-      if (entry.chain !== parsed.chain) return false;
-      if (entry.secret === parsed.secret) return true;
-      var cached = state.derived[entry.id];
-      return cached && cached.address === derived.address;
-    });
+    var duplicate = vault.isDuplicateImport({
+      chain: parsed.chain,
+      secret: parsed.secret,
+      address: derived.address
+    }, state.entries, state.derived);
     if (duplicate) {
       var duplicateError = new Error('That key is already in the vault.');
       duplicateError.duplicate = true;
@@ -1683,8 +1912,9 @@
   }
 
   /* One import path for the form and the inline block: parse, derive, store. */
-  async function importKey(text, chainSlug, labelText, errorId) {
+  async function importKey(text, chainSlug, labelText, errorId, summaryId) {
     setError(errorId, '');
+    clearImportSummary(summaryId || 'wallet-add-summary');
     if (!state.unlocked) {
       setError(errorId, 'Unlock the vault first.');
       return null;
@@ -1696,6 +1926,9 @@
       setError(errorId, errorText(err));
       return null;
     }
+    if (parsed.all) {
+      return await importAllNetworks(parsed, labelText, errorId, summaryId || 'wallet-add-summary');
+    }
     var derived;
     try {
       derived = await deriveAddress(parsed);
@@ -1704,7 +1937,8 @@
       return null;
     }
     try {
-      return await addParsedEntry(parsed, derived, labelText);
+      var entry = await addParsedEntry(parsed, derived, labelText);
+      return { added: 1, addedEntries: [entry], skipped: [], failed: [] };
     } catch (err) {
       setError(errorId, err.duplicate ? err.message : 'Cannot save the vault: ' + errorText(err));
       return null;
@@ -1712,14 +1946,18 @@
   }
 
   async function importFromKeyPanel() {
-    var addedEntry = await importKey(importSecret.value, importChain.value, importLabel.value, 'wallet-add-error');
-    if (!addedEntry) return null;
+    var result = await importKey(importSecret.value, importChain.value, importLabel.value, 'wallet-add-error');
+    if (!result) return null;
     importSecret.value = '';
     importLabel.value = '';
-    importChain.value = '';
+    importChain.value = 'all';
     renderEntries();
-    offerSignInForEntry(addedEntry);
-    return addedEntry;
+    var first = result.addedEntries.filter(function (entry) {
+      var spec = chainSpec(entry.chain);
+      return spec && spec.curve === 0;
+    })[0] || result.addedEntries[0];
+    if (first) offerSignInForEntry(first);
+    return result;
   }
 
   importForm.addEventListener('submit', async function (event) {
