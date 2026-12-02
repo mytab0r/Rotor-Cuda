@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.13.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.12.1...v2.13.0) (2026-12-02)
+
+
+### Features
+
+* **exchange:** universal same-chain quotes and the /exchange page (ROT-609) ([96a64f0](https://github.com/mytab0r/Rotor-Cuda/commit/96a64f0cea24adc96e42f61f26995e7f18704259)), closes [#609](https://github.com/mytab0r/Rotor-Cuda/issues/609)
+* **wallet:** import one key for every supported network (ROT-602) ([1289a68](https://github.com/mytab0r/Rotor-Cuda/commit/1289a68569606a353cdf303a184e22b14ccc3198))
+
+
+### Documentation
+
+* **spec:** archive the wallet-sweep change ([3a6e4d2](https://github.com/mytab0r/Rotor-Cuda/commit/3a6e4d205ca553a42c45b82fc12a92b4281668b3))
+
 ## [2.12.1](https://github.com/mytab0r/Rotor-Cuda/compare/v2.12.0...v2.12.1) (2026-12-01)
 
 
