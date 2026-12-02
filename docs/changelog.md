@@ -11,6 +11,13 @@ answer).
 
 ### Wallet
 
+- **Import one key for every supported network**: paste a WIF or a 64-hex key
+  and the cabinet wallet derives and stores one entry per supported chain by
+  default — Bitcoin, the EVM chains, TRON, Solana, Sui, TON, XRP, Litecoin,
+  Dogecoin, Bitcoin Cash and Zcash — with one summary line (“Added N networks ·
+  M already in the vault · X not derivable”). A single chain is still one click
+  away. The seed-phrase tab gets the same all-networks default through the
+  existing BIP44 presets. (ROT-601)
 - **Sweep a wallet to one address** from the cabinet wallet: pick an unlocked
   key and one destination, tick the EVM mainnets or TRON mainnet to clear, and
   review the whole set before signing. The page reads the native and USDT/USDC

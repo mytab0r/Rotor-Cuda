@@ -37,6 +37,8 @@ regexes = [
   '''0x7E5F4552091A69125d5DfCb7b8C2659029''',
   '''TMVQGm1qAQYVdetCeGRRkTWYYrLXu''',
   '''TR7NHqjeKQxGTCi8q8ZY4pL8otSzg''',
+  '''5HueCGU8rMjxEXxiPuD5BDku4MkFqeZy''',
+  '''6JZb9QzUcLh8p8s3v9dQhY6d3Hkn4E6kK''',
   '''^my-secret$''',
 ]
 paths = [

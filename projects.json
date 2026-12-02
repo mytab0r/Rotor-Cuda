@@ -96,6 +96,7 @@
         "node apps/site/balance-cache-test.mjs",
         "node apps/site/brainwallet-test.mjs apps/site/rotor_wasm.wasm",
         "node apps/site/wallet-vault-test.mjs",
+        "node apps/site/wallet-import-all-test.mjs",
         "node apps/site/wallet-sign-test.mjs",
         "node apps/site/wallet-evm-test.mjs",
         "node apps/site/wallet-mainnet-test.mjs",
