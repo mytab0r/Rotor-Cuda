@@ -271,6 +271,16 @@
       "notes": "Served chain slugs: bitcoin, ethereum, bnb, usdt, tron. Phase 5."
     },
     {
+      "pattern": "/exchange",
+      "family": "exchange",
+      "template": "apps/site/exchange.html",
+      "renderer": "coordinator",
+      "data_sources": ["apps/site/exchange.js", "apps/site/exchange-core.js", "apps/site/exchange-quote-tron.js", "apps/site/exchange-quote-evm.js", "apps/site/wallet-swap.js", "apps/site/key-tools.js", "data/chains.json", "data/providers.json"],
+      "auth": "public",
+      "status": "live",
+      "notes": "Read-only same-chain quote surface: catalog from the SSOT, TRON SunSwap V2 and BNB Chain V2 router adapters, 60-second lock. No key and no signing in this slice."
+    },
+    {
       "pattern": "/robots.txt",
       "family": "meta",
       "template": "src/coordinator/mod.rs#render_robots",

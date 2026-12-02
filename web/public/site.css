@@ -1965,6 +1965,14 @@ code { font-family: var(--mono); font-size: max(12px, .92em); }
 
 /* ------------------------------------------------------------ responsive */
 
+@media (max-width: 1360px) and (min-width: 1121px) {
+  /* Nine primary links at 1280 need slightly tighter spacing; the drawer
+   * breakpoint below 1121 already shrinks them further. */
+  .site-nav { gap: var(--space-2); }
+  .site-nav nav { gap: var(--space-1); }
+  .site-nav nav a { padding: 0 var(--space-2); }
+}
+
 @media (max-width: 1120px) {
   .site-nav { gap: var(--space-2); }
   .site-nav nav a { padding: 0 var(--space-2); }
@@ -2202,6 +2210,18 @@ code { font-family: var(--mono); font-size: max(12px, .92em); }
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 14px 16px;
   align-items: end;
+}
+/* Exchange pair form: two fields per row on desktop, one per row on narrow. */
+.exchange-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+.exchange-form .field { min-width: 0; }
+.exchange-form .exchange-actions { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .exchange-form { grid-template-columns: 1fr; }
 }
 .key-input-label { grid-column: 1 / -1; gap: var(--space-2); }
 .key-input-label input {

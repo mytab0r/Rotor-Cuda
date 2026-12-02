@@ -83,6 +83,7 @@ const DEFAULT_ROUTES = [
   "/send/bnb",
   "/send/usdt",
   "/send/tron",
+  "/exchange",
   "/cabinet/wallet",
   "/cabinet",
   "/mnemonic-converter",

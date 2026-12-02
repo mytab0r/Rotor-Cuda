@@ -62,6 +62,22 @@
       "explorerPrefix": "https://bscscan.com/address/",
       "explorerTx": "https://bscscan.com/tx/{tx}",
       "explorerTxPrefix": "https://bscscan.com/tx/",
+      "swap": {
+        "router": "0x10ED43C718714eb63d5aA57B78B54704E256024E",
+        "wrapped": "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+        "tokens": [
+          {
+            "symbol": "USDT",
+            "address": "0x55d398326f99059fF775485246999027B3197955",
+            "decimals": 18
+          },
+          {
+            "symbol": "USDC",
+            "address": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+            "decimals": 18
+          }
+        ]
+      },
       "tokens": [
         {
           "symbol": "USDT",
@@ -256,6 +272,7 @@
       "wtrx": "TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR",
       "swap": {
         "router": "TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax",
+        "wrapped": "TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR",
         "tokens": [
           {
             "symbol": "TRX",

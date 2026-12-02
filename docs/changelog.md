@@ -21,6 +21,11 @@ answer).
 
 ### Site
 
+- **Read-only exchange quotes** at `/exchange`: pick any two assets on one
+  network and get the router quote with the route, expected and minimum
+  received, fees, provider and a 60-second lock. TRON quotes SunSwap V2 and BNB
+  Chain quotes its Uniswap V2-compatible router. No key field and no signing in
+  this slice. (ROT-609)
 - Every chain row on `/key/<hex>` and in the private-key and mnemonic
   directories now shows the address’s **USDT and USDC** balances on networks
   that have a stablecoin contract, not only the native coin. The amounts count

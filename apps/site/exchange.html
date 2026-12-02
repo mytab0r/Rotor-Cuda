@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange quote — any asset on one network, locked for 60 seconds | Crypto</title>
+<meta name="description" content="Pick any two assets on the same network and get a read-only router quote: route, expected and minimum received, fees, provider and a 60-second lock. No key, no signature on this page.">
+<link rel="canonical" href="https://rotor.pxbt.app/exchange">
+<link rel="stylesheet" href="/site.css">
+<link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/theme.js"></script>
+</head>
+<body>
+<header class="site-nav">
+  <a class="brand" href="/"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-rotor"></use></svg></span><span class="brand-name">Crypto<span>.</span></span></a>
+  <nav aria-label="Main">
+    <a href="/" data-nav="home"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-grid"></use></svg><span>Home</span></a>
+    <a href="/private-keys" data-nav="directory"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-key"></use></svg><span>Directory</span></a>
+    <a href="/mnemonic-seeds" data-nav="seeds"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-seed"></use></svg><span>Seeds</span></a>
+    <a href="/bitcoin-puzzle" data-nav="puzzle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-puzzle"></use></svg><span>Puzzle</span></a>
+    <a href="/vanity" data-nav="vanity"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-random"></use></svg><span>Vanity</span></a>
+    <a href="/milk-sad" data-nav="milk-sad"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-shield"></use></svg><span>Milk Sad</span></a>
+    <a href="/tools" data-nav="tools"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-tools"></use></svg><span>Tools</span></a>
+    <a href="/exchange" data-nav="exchange"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-retry"></use></svg><span>Exchange</span></a>
+    <a href="/docs" data-nav="docs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-book"></use></svg><span>Docs</span></a>
+  </nav>
+  <div class="nav-tools">
+    <a class="icon-button icon-button--quiet icon-button--lg" href="/key" data-nav="search" aria-label="Search wallet" data-tooltip="Search wallet"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-search"></use></svg></a>
+    <a class="chip chip--primary" href="/cabinet" data-nav="cabinet" aria-label="Cabinet"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-vault"></use></svg><span>Cabinet</span></a>
+  </div>
+</header>
+
+<main class="key-page exchange-page">
+  <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Home</a> <span class="breadcrumbs__sep" aria-hidden="true">/</span> <a href="/tools">Tools</a> <span class="breadcrumbs__sep" aria-hidden="true">/</span> <span aria-current="page">Exchange</span></nav>
+  <section class="hero key-hero">
+    <div class="key-hero-head">
+      <span class="key-hero-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-retry"></use></svg></span>
+      <div>
+        <h1 id="exchange-title">Exchange quote</h1>
+        <p class="key-tagline">Pick any two assets on the same network. The chain's own router prices the route; the quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Read-only: this page never asks for a key and never signs.</p>
+        <div class="key-badges"><span>Read-only</span><span>No key</span><span>Same chain</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>1. Pair and amount</h2>
+    <p class="muted key-help">Both sides must be on one network. A pair with no router answers “no route” — never a zero.</p>
+    <form id="exchange-form" class="exchange-form" autocomplete="off">
+      <label class="field" for="exchange-from">
+        <span class="field__label">From asset (network + asset)</span>
+        <select class="field__control" id="exchange-from"><option value="">Loading assets…</option></select>
+      </label>
+      <label class="field" for="exchange-to">
+        <span class="field__label">To asset (network + asset)</span>
+        <select class="field__control" id="exchange-to"><option value="">Loading assets…</option></select>
+      </label>
+      <label class="field" for="exchange-amount">
+        <span class="field__label">Amount to swap</span>
+        <input class="field__control mono" id="exchange-amount" type="text" inputmode="decimal" spellcheck="false" placeholder="1.0">
+      </label>
+      <label class="field" for="exchange-slippage">
+        <span class="field__label">Slippage (%)</span>
+        <input class="field__control mono" id="exchange-slippage" type="text" inputmode="decimal" spellcheck="false" value="0.5">
+      </label>
+      <div class="key-buttons exchange-actions">
+        <button type="button" id="exchange-flip">Flip sides</button>
+        <button type="submit" class="primary" id="exchange-quote">Quote</button>
+      </div>
+    </form>
+    <p id="exchange-error" class="error key-error" role="alert" hidden></p>
+    <p id="exchange-status" class="send-status status-line" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card" id="exchange-result" hidden>
+    <div class="key-row-head">
+      <h2 class="key-row-title" id="exchange-result-title" tabindex="-1">2. Quote</h2>
+      <span class="status" id="exchange-countdown" role="timer" aria-live="off">60s</span>
+    </div>
+    <dl class="key-form-list" id="exchange-rows"></dl>
+    <p class="muted key-help" id="exchange-note">The minimum is pinned for the countdown window: on expiry the quote is refused and must be refreshed.</p>
+    <p id="exchange-expired" class="notice" role="alert" hidden>Quote expired — refresh it to get the current route and minimum.</p>
+    <div class="key-buttons exchange-actions">
+      <button type="button" id="exchange-refresh">Refresh quote</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>What this page does and does not do</h2>
+    <p class="muted key-help">The quote is a public <code>getAmountsOut</code> simulation against the chain's configured router: SunSwap V2 on TRON and a Uniswap V2-compatible router on BNB Chain. It reads only public data. This slice has no signing, no approval and no key input; the wallet's own swap flow owns execution.</p>
+  </section>
+</main>
+
+<script src="/wallet-swap.js"></script>
+<script src="/key-tools.js"></script>
+<script src="/exchange-core.js"></script>
+<script src="/exchange-quote-tron.js"></script>
+<script src="/exchange-quote-evm.js"></script>
+<script src="/exchange.js"></script>
+<script src="/site.js"></script>
+</body>
+</html>

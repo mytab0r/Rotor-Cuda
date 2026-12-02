@@ -131,6 +131,11 @@ const WALLET_HISTORY_JS: &str = include_str!("../../apps/site/wallet-history.js"
 const WALLET_SECURITY_JS: &str = include_str!("../../apps/site/wallet-security.js");
 const SEND_PAGE: &str = include_str!("../../apps/site/send.html");
 const SEND_JS: &str = include_str!("../../apps/site/send.js");
+const EXCHANGE_PAGE: &str = include_str!("../../apps/site/exchange.html");
+const EXCHANGE_JS: &str = include_str!("../../apps/site/exchange.js");
+const EXCHANGE_CORE_JS: &str = include_str!("../../apps/site/exchange-core.js");
+const EXCHANGE_QUOTE_TRON_JS: &str = include_str!("../../apps/site/exchange-quote-tron.js");
+const EXCHANGE_QUOTE_EVM_JS: &str = include_str!("../../apps/site/exchange-quote-evm.js");
 const TRON_TX_JS: &str = include_str!("../../apps/site/tron-tx.js");
 const SEARCH_JS: &str = include_str!("../../apps/site/search.js");
 const THEME_JS: &str = include_str!("../../apps/site/theme.js");
@@ -2145,6 +2150,23 @@ fn static_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "/send" | "/send/bitcoin" | "/send/ethereum" | "/send/bnb" | "/send/usdt"
         | "/send/tron" => Some((SEND_PAGE.as_bytes(), "text/html; charset=utf-8")),
         "/send.js" => Some((SEND_JS.as_bytes(), "application/javascript; charset=utf-8")),
+        "/exchange" => Some((EXCHANGE_PAGE.as_bytes(), "text/html; charset=utf-8")),
+        "/exchange.js" => Some((
+            EXCHANGE_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-core.js" => Some((
+            EXCHANGE_CORE_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-quote-tron.js" => Some((
+            EXCHANGE_QUOTE_TRON_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-quote-evm.js" => Some((
+            EXCHANGE_QUOTE_EVM_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
         "/tron-tx.js" => Some((
             TRON_TX_JS.as_bytes(),
             "application/javascript; charset=utf-8",
@@ -2960,6 +2982,7 @@ fn site_header() -> String {
          <a href=\"/vanity\" data-nav=\"vanity\">{vanity}<span>Vanity</span></a>\
          <a href=\"/milk-sad\" data-nav=\"milk-sad\">{shield}<span>Milk Sad</span></a>\
          <a href=\"/tools\" data-nav=\"tools\">{tools}<span>Tools</span></a>\
+         <a href=\"/exchange\" data-nav=\"exchange\">{exchange}<span>Exchange</span></a>\
          <a href=\"/docs\" data-nav=\"docs\">{book}<span>Docs</span></a>\
          </nav>\
          <div class=\"nav-tools\">\
@@ -2974,6 +2997,7 @@ fn site_header() -> String {
         vanity = ui_icon("ui-random", "icon"),
         shield = ui_icon("ui-shield", "icon"),
         tools = ui_icon("ui-tools", "icon"),
+        exchange = ui_icon("ui-retry", "icon"),
         book = ui_icon("ui-book", "icon"),
         search = ui_icon("ui-search", "icon"),
         vault = ui_icon("ui-vault", "icon"),
@@ -5663,6 +5687,7 @@ fn render_sitemap(base: &str) -> String {
         "/send/bnb",
         "/send/usdt",
         "/send/tron",
+        "/exchange",
         "/wallets",
         "/cabinet/wallet",
         "/key/wif",
@@ -7562,6 +7587,53 @@ mod tests {
     }
 
     #[test]
+    fn exchange_route_and_quote_scripts_are_embedded() {
+        let (body, content_type) = static_asset("/exchange").expect("/exchange is embedded");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+        let page = std::str::from_utf8(body).expect("exchange.html is UTF-8");
+        for asset in [
+            "/exchange.js",
+            "/exchange-core.js",
+            "/exchange-quote-tron.js",
+            "/exchange-quote-evm.js",
+        ] {
+            assert!(page.contains(asset), "/exchange does not load {asset}");
+        }
+        assert!(page.contains("id=\"exchange-from\""));
+        assert!(page.contains("id=\"exchange-to\""));
+        assert!(
+            !page.contains("type=\"password\""),
+            "/exchange is read-only and must not ask for a key"
+        );
+        for asset in [
+            "/exchange.js",
+            "/exchange-core.js",
+            "/exchange-quote-tron.js",
+            "/exchange-quote-evm.js",
+        ] {
+            let (script, content_type) =
+                static_asset(asset).unwrap_or_else(|| panic!("{asset} is embedded"));
+            assert_eq!(
+                content_type, "application/javascript; charset=utf-8",
+                "{asset}"
+            );
+            assert!(!script.is_empty(), "{asset} is empty");
+        }
+        let (core, _) = static_asset("/exchange-core.js").expect("/exchange-core.js");
+        let core = std::str::from_utf8(core).expect("exchange-core.js is UTF-8");
+        assert!(core.contains("RotorExchange"));
+        assert!(core.contains("makeQuote"));
+        let (tron, _) = static_asset("/exchange-quote-tron.js").expect("/exchange-quote-tron.js");
+        let tron = std::str::from_utf8(tron).expect("exchange-quote-tron.js is UTF-8");
+        assert!(tron.contains("RotorProviders"));
+        assert!(tron.contains("getAmountsOut(uint256,address[])"));
+        let (evm, _) = static_asset("/exchange-quote-evm.js").expect("/exchange-quote-evm.js");
+        let evm = std::str::from_utf8(evm).expect("exchange-quote-evm.js is UTF-8");
+        assert!(evm.contains("d06ca61f"));
+        assert!(evm.contains("eth_call"));
+    }
+
+    #[test]
     fn theme_script_and_chain_generator_entries_are_served() {
         let (body, content_type) = static_asset("/theme.js").expect("/theme.js is embedded");
         assert_eq!(content_type, "application/javascript; charset=utf-8");
@@ -7670,6 +7742,7 @@ mod tests {
             ("/key", "/key-tools.js"),
             ("/cabinet/wallet", "/wallet.js"),
             ("/send", "/send.js"),
+            ("/exchange", "/exchange.js"),
             ("/mnemonic-seeds", "/mnemonic-seeds.js"),
             ("/seed", "/seed-page.js"),
         ] {
@@ -8029,6 +8102,7 @@ mod tests {
             ("/send/bnb", "Send transaction"),
             ("/send/usdt", "Send transaction"),
             ("/send/tron", "Send transaction"),
+            ("/exchange", "Exchange"),
         ];
         for (path, label) in pages {
             let (body, status) = if let Some((body, _, status)) = seo_asset(base, path, "") {

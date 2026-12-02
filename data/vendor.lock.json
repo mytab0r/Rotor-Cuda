@@ -25,7 +25,7 @@
     {
       "source": "apps/site/chains.generated.js",
       "target": "web/public/chains.generated.js",
-      "sha256": "b840dfde15b0f0469528cdae93fd55ade458a9d124eb3b989cfe3a6b4418be46"
+      "sha256": "cc64f76f5fde6db0f5a3d169c0618d7e0b06b78d9e745c049971678514e83ec3"
     },
     {
       "source": "apps/site/favicon.ico",
@@ -65,12 +65,12 @@
     {
       "source": "apps/site/site.css",
       "target": "web/public/site.css",
-      "sha256": "203a99e9aec20d4e119778352046be5f3b67a61f47a80328acc01737f069e9d2"
+      "sha256": "2131a679a00065bce3a8d98af4d7e8a50cc5a397623a0dccbaf0d3c0b5d5b5c7"
     },
     {
       "source": "apps/site/site.js",
       "target": "web/public/site.js",
-      "sha256": "df091cf7c5b39a70fae9ba98319412164805dc66e1d19be0c66029adff31a225"
+      "sha256": "c597034484c22d63885809969c904d5930369e9a3c67059e1e9f662d53791aca"
     },
     {
       "source": "apps/site/theme.js",
