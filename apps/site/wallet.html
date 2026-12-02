@@ -98,9 +98,9 @@
         <label>WIF or 64-character hex
           <input id="wallet-secret" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" aria-describedby="wallet-import-help">
         </label>
-        <label>Chain (required for hex)
+        <label>Network
           <select id="wallet-chain">
-            <option value="">Select a chain</option>
+            <option value="all" selected>All supported networks</option>
             <option value="bitcoin">Bitcoin</option>
             <option value="bitcoin-testnet">Bitcoin testnet</option>
             <option value="ethereum">Ethereum</option>
@@ -130,10 +130,11 @@
         </div>
       </form>
       <p id="wallet-add-error" class="error" role="alert" hidden></p>
-      <p class="muted" id="wallet-import-help">WIFs map by version byte; a hex key needs an explicit chain. The address is derived locally before storage.</p>
+      <p class="muted status-line" id="wallet-add-summary" role="status" aria-live="polite" hidden></p>
+      <p class="muted" id="wallet-import-help">All supported networks derives every chain from one key; choose one chain for a single entry. WIFs map by version byte. The address is derived locally before storage.</p>
       <details class="muted key-help">
         <summary>How WIFs, hex keys and chains map</summary>
-        <p>A WIF is checked and mapped by its version byte: Bitcoin mainnet compressed WIFs use native SegWit and uncompressed ones use legacy P2PKH, Bitcoin testnet WIFs (version 0xEF) use testnet native SegWit (tb1), Litecoin uses native SegWit and Dogecoin uses legacy. Dogecoin testnet (0xF1) is not supported. Any 64-character hex key needs an explicit chain; choose Bitcoin testnet to derive a tb1 address. The address is derived with the local WASM core first (testnet through derive_report_network); a key whose address cannot be derived is not stored.</p>
+        <p>By default one key fills every supported network: the local WASM core derives the secp256k1 and ed25519 reports once and each chain keeps its own address row. Choose a single chain for one entry. A WIF is checked and mapped by its version byte: Bitcoin mainnet compressed WIFs use native SegWit and uncompressed ones use legacy P2PKH, Bitcoin testnet WIFs (version 0xEF) use testnet native SegWit (tb1), Litecoin uses native SegWit and Dogecoin uses legacy; with All supported networks the other chains are derived from the same scalar as hex. Dogecoin testnet (0xF1) is not supported. A hex key with All supported networks derives both curves; Bitcoin testnet is derived through derive_report_network. The address is derived with the local WASM core first; a chain whose address cannot be derived is named and skipped, not stored.</p>
       </details>
 
       <form id="wallet-key-create-form" class="key-form wallet-onboard-vault" autocomplete="off" hidden>
@@ -187,10 +188,8 @@
         </span>
       </div>
       <div class="wallet-split">
-        <label>Chain (required for the derived key)
-          <select id="wallet-seed-chain">
-            <option value="">Select a chain</option>
-          </select>
+        <label>Network
+          <select id="wallet-seed-chain"></select>
         </label>
         <label>Label
           <input id="wallet-seed-label" type="text" maxlength="64" autocomplete="off" placeholder="e.g. seed wallet">
@@ -199,11 +198,12 @@
       <div class="key-buttons">
         <button type="button" class="primary" id="wallet-seed-add" disabled>Add derived key to vault</button>
       </div>
-      <p class="muted" id="wallet-seed-help">Generated and shown in this tab only; the vault stores the derived key for one chain.</p>
+      <p class="muted" id="wallet-seed-help">Generated and shown in this tab only; by default the vault stores one derived key per supported network.</p>
       <p id="wallet-seed-error" class="error" role="alert" hidden></p>
+      <p class="muted status-line" id="wallet-seed-summary" role="status" aria-live="polite" hidden></p>
       <details class="muted key-help">
         <summary>BIP44 paths and chains without a preset</summary>
-        <p>The phrase is generated and shown in this tab only; it is never stored, sent or logged. The vault stores only the derived key for one chain, with the default BIP44 path of the selected chain. Zcash, Solana, Sui and TON have no BIP44 preset here: import a WIF or hex key for those chains instead.</p>
+        <p>The phrase is generated and shown in this tab only; it is never stored, sent or logged. By default the vault stores one derived key per supported network, or only the selected chain's key, each with the chain's default BIP44 path. Zcash, Solana, Sui and TON have no BIP44 preset here and are named as not derivable: import a WIF or hex key for those chains instead.</p>
       </details>
 
       <form id="wallet-seed-create-form" class="key-form wallet-onboard-vault" autocomplete="off" hidden>
