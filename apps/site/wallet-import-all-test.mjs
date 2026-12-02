@@ -142,7 +142,7 @@ test("a WIF's native chain keeps the address row its version byte chose", () => 
     secret_type: "wif",
     chain: "bitcoin",
     addressId: "btc_p2pkh_uncompressed",
-    secret: "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ",
+    secret: "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ", // gitleaks:allow — fixed test vector, not a live key
     compressed: false,
     key: new Uint8Array(32).fill(1)
   };
@@ -163,7 +163,7 @@ test("the WIF is stored on its own chain, hex everywhere else", () => {
   const wif = {
     secret_type: "wif",
     chain: "dogecoin",
-    secret: "6JZb9QzUcLh8p8s3v9dQhY6d3Hkn4E6kK1YhV7f8mE2rQ4sT5uV6w",
+    secret: "6JZb9QzUcLh8p8s3v9dQhY6d3Hkn4E6kK1YhV7f8mE2rQ4sT5uV6w", // gitleaks:allow — fixed test vector, not a live key
     key: new Uint8Array(32).fill(0xab)
   };
   assertEqual(vault.importSecretForChain(wif, "dogecoin").secret_type, "wif", "native DOGE WIF");

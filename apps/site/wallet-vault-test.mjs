@@ -164,6 +164,20 @@ test("entry validation rejects unknown fields and secret types", async () => {
   ]);
 });
 
+test("the scalar is stored as hex with two digits per byte", async () => {
+  /* bytesToHex feeds every non-native chain of an all-networks import; the
+   * zero-padding branch is what keeps a short byte from collapsing a nibble. */
+  const wif = {
+    secret_type: "wif",
+    chain: "dogecoin",
+    secret: WIF_SECRET,
+    key: new Uint8Array(32).fill(0xab)
+  };
+  assert.equal(vault.importSecretForChain(wif, "ethereum").secret, "ab".repeat(32));
+  const short = { secret_type: "hex", secret: "01", key: new Uint8Array([1, 15]) };
+  assert.equal(vault.importSecretForChain(short, "ethereum").secret, "010f");
+});
+
 let failed = 0;
 for (const { name, fn } of cases) {
   try {
