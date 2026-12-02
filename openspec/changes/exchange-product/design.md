@@ -1,0 +1,58 @@
+# Design: exchange product
+
+## D1. One quote abstraction over two route kinds
+
+```
+quote = {
+  id, createdAt, ttlMs,
+  from: { asset, network, amount },      // atomic strings
+  to:   { asset, network, expected, minimum },
+  route: { kind: "same-chain" | "cross-chain", path: [...assets], provider },
+  fees: { network, provider, ours },
+  build():   // same-chain: approve? + swap calldata with `minimum` pinned
+  status()   // cross-chain: provider status steps
+}
+```
+
+The page renders a quote through this object only; it never calls a router or a
+provider directly, so a new chain or provider is an adapter, not a page change.
+
+## D2. Catalog
+
+Assets come from `data/chains.json` (native + the stablecoin contracts) plus a
+curated list of router-listed tokens per chain once a chain is enabled. A pair
+is legal only when both sides exist in the catalog and the route can price it;
+"no route" is an explicit answer, never a zero.
+
+## D3. The lock is an honest minimum, not a promise
+
+A same-chain quote is locked for `ttlMs` (default 60 s) by pinning
+`amountOutMin` in the signed calldata: within the window the user is guaranteed
+at least that minimum, and the UI counts down to expiry. A cross-chain quote
+uses the provider's own TTL. On expiry the quote is refused and refreshed; the
+review always shows the exact minimum that the signature binds.
+
+## D4. Revenue without custody
+
+- Cross-chain: the provider's partner fee (Symbiosis and peers support a fee
+  parameter or a partner id); we take a configured bps there.
+- Same-chain: a V2/V3 router cannot pay a third party, so charging a fee means
+  a small fee-aware router contract we deploy (code, no custody) that swaps and
+  forwards the fee bps to the configured recipient. Until that contract exists
+  and is reviewed, same-chain swaps carry no fee — the design records this
+  rather than hiding a fee inside the amount.
+
+## D5. Cross-chain execution and exceptions
+
+The user signs the source-chain transaction; the aggregator completes the
+destination side. Status polling follows the provider's steps and ends in a
+terminal state; a provider error is surfaced verbatim and never retried. The
+exception model (under/over-payment, expiry) applies to the same-chain flow and
+to any future deposit-based route; for the aggregator flow the provider owns
+those states and we only display them.
+
+## D6. Packaging
+
+The surface ships as its own route (`/exchange`) with its own metadata and a
+public rates/limits feed; the wallet later embeds the same component. A brand +
+fee + recipient configuration makes the white-label a config, not a fork.
