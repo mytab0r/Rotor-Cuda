@@ -27,8 +27,9 @@
 ## 3. Seed tab
 
 - [x] The same `All supported networks` default, deriving one entry per chain
-  through the existing seed path; a single chain stays available. The static
-  select carries the `all` option before the script runs.
+  through the existing seed path; a single chain stays available. The seed
+  select is cloned from the key select's option list, so `all` is authored in
+  one place.
 - [x] Tests mirror §2 through the shared mapping helpers.
 
 ## 4. Docs and gates
