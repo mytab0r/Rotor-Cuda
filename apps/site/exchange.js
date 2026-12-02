@@ -15,8 +15,6 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict';
 
-  var DEFAULT_SLIPPAGE = '0.5';
-
   function errorText(err) {
     return err && err.message ? err.message : String(err);
   }
@@ -32,7 +30,10 @@
     return addresses.map(function (address, index) {
       if (index === 0) return from.symbol;
       if (index === addresses.length - 1) return to.symbol;
-      return 'W' + from.nativeSymbol;
+      if (!from.wrappedSymbol) {
+        throw new Error('The SSOT has no symbol for the wrapped contract on ' + from.chainName + '.');
+      }
+      return from.wrappedSymbol;
     });
   }
 
@@ -231,8 +232,8 @@
         var fetched = await fetchExpected(pair.from, pair.to, amountIn, path);
         var result = fetched.result;
         var fees = {
-          network: 'paid in ' + (pair.from.native ? pair.from.symbol : pair.from.chainName + ' native coin') +
-            ' when you sign',
+          network: 'charged by the chain in ' +
+            (pair.from.native ? pair.from.symbol : pair.from.chainName + ' native coin'),
           provider: '0',
           ours: '0'
         };
@@ -300,7 +301,7 @@
     refreshButton.addEventListener('click', quote);
 
     if (opts.initialSlippage) slippageInput.value = opts.initialSlippage;
-    else slippageInput.value = DEFAULT_SLIPPAGE;
+    else slippageInput.value = core.DEFAULT_SLIPPAGE;
 
     return {
       assets: assets,

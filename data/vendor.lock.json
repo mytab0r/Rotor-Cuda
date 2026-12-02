@@ -25,7 +25,7 @@
     {
       "source": "apps/site/chains.generated.js",
       "target": "web/public/chains.generated.js",
-      "sha256": "cc64f76f5fde6db0f5a3d169c0618d7e0b06b78d9e745c049971678514e83ec3"
+      "sha256": "a738e0abbe64a2d885decf8935dec069ae9c438a2321a98b80c1cd36fbd1168a"
     },
     {
       "source": "apps/site/favicon.ico",

@@ -67,10 +67,12 @@ const USDC_ETH = asset("ethereum:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
 test("catalog carries native and token assets from the SSOT", () => {
   const assets = core.catalog();
   assert.ok(assets.length > 10, "catalog is not empty");
-  assert.equal(assets.filter((entry) => entry.chain === "bnb").length, 3);
+  assert.equal(assets.filter((entry) => entry.chain === "bnb").length, 4);
   assert.equal(assets.filter((entry) => entry.chain === "tron").length, 4);
   assert.equal(assets.filter((entry) => entry.testnet).length, 0, "testnets stay out");
   assert.equal(BNB.native, true);
+  assert.equal(BNB.wrappedSymbol, "WBNB", "the wrapped symbol comes from swap.tokens");
+  assert.equal(TRX.wrappedSymbol, "WTRX", "the wrapped symbol comes from swap.tokens");
   assert.equal(BNB_USDT.native, false);
   assert.equal(BNB_USDT.decimals, 18);
   assert.equal(TRX.decimals, 6);
@@ -331,6 +333,9 @@ test("the exchange page loads the modules in order and has no key field", () => 
   assert.match(html, /id="exchange-amount"/);
   assert.match(html, /id="exchange-slippage"/);
   assert.match(html, /id="exchange-countdown"/);
+  assert.equal(core.DEFAULT_SLIPPAGE, "0.5");
+  assert.doesNotMatch(html, /id="exchange-slippage"[^>]*value=/, "the default slippage lives in exchange-core.js");
+  assert.doesNotMatch(html, /when you sign/i, "the read-only page must not claim a signature");
   assert.doesNotMatch(html, /type="password"/i);
   assert.doesNotMatch(html, /name="key"|private key|seed phrase/i);
   assert.equal((html.match(/<nav class="breadcrumbs"/g) || []).length, 1);

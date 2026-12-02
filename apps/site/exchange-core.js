@@ -18,6 +18,9 @@
   var BPS_PER_PERCENT = 100;
   var MAX_SLIPPAGE_BPS = 5000;
   var DEFAULT_TTL_MS = 60000;
+  /* 0.5% = 50 bps. The page renders this value instead of duplicating it in
+   * the markup. */
+  var DEFAULT_SLIPPAGE = '0.5';
   var EXCHANGE_ASSETS = ['tron', 'evm'];
 
   function errorText(err) {
@@ -67,6 +70,20 @@
       var wrapped = swap && typeof swap.wrapped === 'string' ? swap.wrapped : '';
       var routable = Boolean(swap && typeof swap.router === 'string' && swap.router &&
         wrapped && EXCHANGE_ASSETS.indexOf(chain.family) !== -1);
+      /* The wrapped hop is named by the SSOT token that carries its address,
+       * never by concatenating "W" with the native symbol. */
+      var wrappedSymbol = '';
+      if (wrapped) {
+        for (var index = 0; index < tokens.length; index += 1) {
+          var candidate = tokens[index];
+          if (isObject(candidate) && typeof candidate.symbol === 'string' &&
+              typeof candidate.address === 'string' &&
+              canonical(chain.family, candidate.address) === canonical(chain.family, wrapped)) {
+            wrappedSymbol = candidate.symbol;
+            break;
+          }
+        }
+      }
       assets.push({
         id: assetId(slug, chain.symbol, ''),
         chain: slug,
@@ -79,6 +96,7 @@
         family: chain.family,
         router: routable ? swap.router : '',
         wrapped: wrapped,
+        wrappedSymbol: wrappedSymbol,
         routable: routable
       });
       var seen = new Set();
@@ -100,6 +118,7 @@
           family: chain.family,
           router: routable ? swap.router : '',
           wrapped: wrapped,
+          wrappedSymbol: wrappedSymbol,
           routable: routable
         });
       });
@@ -371,6 +390,7 @@
 
   return {
     DEFAULT_TTL_MS: DEFAULT_TTL_MS,
+    DEFAULT_SLIPPAGE: DEFAULT_SLIPPAGE,
     MAX_SLIPPAGE_BPS: MAX_SLIPPAGE_BPS,
     buildCatalog: buildCatalog,
     catalog: catalog,

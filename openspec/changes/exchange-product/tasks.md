@@ -3,8 +3,8 @@
 ## 1. Catalog and quotes (read-only surface)
 
 - [x] `apps/site/exchange-core.js` (no DOM): catalog from the SSOT, pair
-  legality, and the quote abstraction from design D1 with two adapters —
-  same-chain router and (stub) cross-chain.
+  legality, and the quote abstraction from design D1 with the same-chain
+  router adapter. Cross-chain is slice 3.
 - [x] Same-chain adapter for TRON (SunSwap, reusing `wallet-swap.js` maths) and
   one EVM chain (V2-compatible router from the SSOT) as the proof of the
   abstraction.
