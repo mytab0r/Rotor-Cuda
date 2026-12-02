@@ -442,6 +442,16 @@
   });
 
   oursRoute({
+    path: '/exchange',
+    title: 'Exchange quotes',
+    area: 'tools',
+    status: 'partial',
+    priority: 'P1',
+    donorIds: [],
+    note: 'Read-only same-chain quote surface at `/exchange`: the catalog is built from `data/chains.json` (native assets plus curated router tokens), pair legality answers “no route” explicitly, and the quote shows the route, expected and minimum received, fees, provider and a 60-second countdown. TRON quotes SunSwap V2 through `triggerconstantcontract`; BNB Chain quotes the Uniswap V2-compatible router through `eth_call` (`getAmountsOut`). No key field and no signing in this slice; same-chain execution and cross-chain are later tasks.'
+  });
+
+  oursRoute({
     path: '/wallets',
     title: 'Wallet database storefront',
     area: 'wallet',

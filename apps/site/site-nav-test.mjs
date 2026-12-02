@@ -48,6 +48,7 @@ test("the section mapping keeps /keystore-parser on Tools", () => {
   assert.equal(nav.sectionForPath("/key"), "search");
   assert.equal(nav.sectionForPath("/key/" + "0".repeat(64)), "search");
   assert.equal(nav.sectionForPath("/tools"), "tools");
+  assert.equal(nav.sectionForPath("/exchange"), "exchange");
   assert.equal(nav.sectionForPath("/"), "home");
   /* The wallet is a child of the cabinet area and shares its one header
    * entry, so the cabinet chip highlights there too. */
@@ -130,7 +131,7 @@ test("empty and missing breadcrumb lists render nothing", () => {
  * only silently loses the link on the other pages, so pin the full order. */
 test("every static page ships the same main-nav link set", () => {
   const dir = fileURLToPath(new URL(".", import.meta.url));
-  const expected = ["home", "directory", "seeds", "puzzle", "vanity", "milk-sad", "tools", "docs"];
+  const expected = ["home", "directory", "seeds", "puzzle", "vanity", "milk-sad", "tools", "exchange", "docs"];
   let checked = 0;
   for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".html"))) {
     const block = readFileSync(dir + name, "utf8").match(/<nav aria-label="Main">([\s\S]*?)<\/nav>/);

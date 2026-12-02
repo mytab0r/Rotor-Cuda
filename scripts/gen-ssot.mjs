@@ -51,7 +51,7 @@ const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // wrapped-TRX (WTRX) contract the SunSwap router path uses.
 const TRON_ADDRESS_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 // Stablecoin contracts a chain carries. One list per chain; TRON derives it
-// from `swap.tokens` (see deriveTronTokens), so a contract address has one home.
+// from `swap.tokens` (see deriveSwapTokens), so a contract address has one home.
 const TOKEN_SYMBOLS = new Set(["USDT", "USDC"]);
 const TOKEN_ADDRESS_RES = new Map([
   ["evm", /^0x[0-9a-fA-F]{40}$/],
@@ -144,16 +144,34 @@ function unique(values, where) {
   }
 }
 
-// The SunSwap token table under a chain entry. One source for the router and
-// the curated tokens: the page and the tests read this through the generated
-// globals and never carry a second copy. An empty address is native TRX; WTRX
-// must reuse the chain's `wtrx` contract so the wrapped asset has one value.
+// The router token table under a chain entry. One source for the router, the
+// wrapped contract and the curated tokens: the page and the tests read this
+// through the generated globals and never carry a second copy. The schema is
+// family-neutral (`router`, `wrapped`, `tokens`); only the tron and evm
+// families can carry it today. An empty token address is the native asset;
+// the wrapped contract must be a real address and, on TRON, must reuse the
+// chain's `wtrx` so the wrapped asset has one value.
 function validateSwap(chain, where) {
   const at = `${where}.swap`;
   const swap = chain.swap;
   if (!isObject(swap)) fail(`${at} must be an object`);
-  if (typeof swap.router !== "string" || !TRON_ADDRESS_RE.test(swap.router)) {
-    fail(`${at}.router must be a base58 TRON T-address: ${swap.router}`);
+  const addressRe = TOKEN_ADDRESS_RES.get(chain.family);
+  if (chain.family !== "tron" && chain.family !== "evm") {
+    fail(`${at} is only supported on the tron and evm families, not ${chain.family}`);
+  }
+  if (typeof swap.router !== "string" || !addressRe.test(swap.router)) {
+    fail(`${at}.router must use the ${chain.family} address format: ${swap.router}`);
+  }
+  if (typeof swap.wrapped !== "string" || !addressRe.test(swap.wrapped)) {
+    fail(`${at}.wrapped must use the ${chain.family} address format: ${swap.wrapped}`);
+  }
+  if (chain.family === "tron") {
+    if (typeof chain.wtrx !== "string" || !TRON_ADDRESS_RE.test(chain.wtrx)) {
+      fail(`${where}.wtrx must carry the wrapped-TRX contract before ${at}.wrapped`);
+    }
+    if (swap.wrapped !== chain.wtrx) {
+      fail(`${at}.wrapped must equal ${where}.wtrx so the wrapped contract has one value`);
+    }
   }
   if (!Array.isArray(swap.tokens) || swap.tokens.length < 2) {
     fail(`${at}.tokens must be an array of at least two tokens`);
@@ -166,10 +184,10 @@ function validateSwap(chain, where) {
     const tokenAt = `${at}.tokens[${index}]`;
     if (!isObject(token)) fail(`${tokenAt} must be an object`);
     if (!isNonEmptyString(token.symbol)) fail(`${tokenAt}.symbol must be a non-empty string`);
-    if (typeof token.address !== "string") fail(`${tokenAt}.address must be a string (empty for native TRX)`);
+    if (typeof token.address !== "string") fail(`${tokenAt}.address must be a string (empty for the native asset)`);
     if (token.address) {
-      if (!TRON_ADDRESS_RE.test(token.address)) {
-        fail(`${tokenAt}.address must be a base58 TRON T-address: ${token.address}`);
+      if (!addressRe.test(token.address)) {
+        fail(`${tokenAt}.address must use the ${chain.family} address format: ${token.address}`);
       }
     } else {
       native += 1;
@@ -178,19 +196,27 @@ function validateSwap(chain, where) {
     if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 24) {
       fail(`${tokenAt}.decimals must be an integer between 0 and 24`);
     }
-    if (token.symbol === "WTRX" && token.address !== chain.wtrx) {
-      fail(`${tokenAt}.address must equal ${where}.wtrx so the wrapped contract has one value`);
+    if (token.symbol === `W${chain.symbol}` &&
+        canonicalAddress(chain.family, token.address) !== canonicalAddress(chain.family, swap.wrapped)) {
+      fail(`${tokenAt}.address must equal ${at}.wrapped so the wrapped contract has one value`);
     }
     if (symbols.has(token.symbol)) fail(`${at}.tokens repeats symbol ${token.symbol}`);
     symbols.add(token.symbol);
     if (token.address) {
-      if (addresses.has(token.address)) fail(`${at}.tokens repeats address ${token.address}`);
-      addresses.add(token.address);
+      const key = canonicalAddress(chain.family, token.address);
+      if (addresses.has(key)) fail(`${at}.tokens repeats address ${token.address}`);
+      addresses.add(key);
     }
     tokens.push({ symbol: token.symbol, address: token.address, decimals: token.decimals });
   }
   if (native > 1) fail(`${at}.tokens carries more than one native token`);
-  return { router: swap.router, tokens };
+  return { router: swap.router, wrapped: swap.wrapped, tokens };
+}
+
+// EVM addresses are hex and case-insensitive; the other families encode
+// case-sensitive alphabets, so their values compare verbatim.
+function canonicalAddress(family, address) {
+  return family === "evm" ? String(address).toLowerCase() : String(address);
 }
 
 // A chain's stablecoin contract list. Every entry must be USDT or USDC, carry
@@ -233,10 +259,11 @@ export function validateTokens(chain, where = CHAINS_PATH) {
   return validateTokenList(chain, chain.tokens, where);
 }
 
-// TRON already carries its curated contracts under `swap.tokens`. Deriving the
-// stablecoin list from that table keeps one address value instead of two; WTRX
-// and the native TRX are swap tokens, not stablecoins, so they drop out.
-function deriveTronTokens(chain, where) {
+// A chain with a router already carries its curated contracts under
+// `swap.tokens`. Deriving the stablecoin list from that table keeps one address
+// value instead of two; the wrapped asset and the native asset are swap tokens,
+// not stablecoins, so they drop out.
+function deriveSwapTokens(chain, where) {
   if (chain.tokens !== undefined) {
     fail(`${where}.${chain.slug}.tokens must be derived from swap.tokens; keep one list`);
   }
@@ -296,12 +323,14 @@ export function loadData(root = REPO_ROOT) {
       fail(`${where}.wtrx must be a base58 TRON T-address: ${chain.wtrx}`);
     }
     if (chain.swap !== undefined) {
-      if (chain.family !== "tron") fail(`${where}.swap is only meaningful for the tron family`);
+      if (chain.family !== "tron" && chain.family !== "evm") {
+        fail(`${where}.swap is only meaningful for the tron and evm families`);
+      }
     }
     const swap = chain.swap === undefined ? null : validateSwap(chain, where);
     let tokens = null;
-    if (chain.family === "tron") {
-      tokens = deriveTronTokens(chain, CHAINS_PATH);
+    if (swap) {
+      tokens = deriveSwapTokens(chain, CHAINS_PATH);
     } else if (chain.tokens !== undefined) {
       tokens = validateTokens(chain, CHAINS_PATH);
     }

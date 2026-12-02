@@ -1717,6 +1717,7 @@ fn every_public_content_route_renders_exactly_one_footer() {
         "/send/bnb",
         "/send/usdt",
         "/send/tron",
+        "/exchange",
         "/wallets",
         "/faq",
         "/disclaimer",
@@ -2194,6 +2195,88 @@ fn send_routes_are_served_with_testnet_only_copy() {
             "sitemap missing {path}"
         );
     }
+
+    handle.shutdown();
+}
+
+#[test]
+fn exchange_route_is_served_read_only() {
+    let temp = TempState::new("exchange");
+    let handle = spawn("127.0.0.1:0", temp.path(), TOKEN.to_string()).expect("spawn");
+    let addr = handle.addr;
+
+    let (status, headers, page) = raw(addr, "GET", "/exchange", None, None);
+    assert_eq!(status, 200, "/exchange");
+    assert!(
+        headers.to_ascii_lowercase().contains("text/html"),
+        "/exchange: {headers}"
+    );
+    for asset in [
+        "/exchange.js",
+        "/exchange-core.js",
+        "/exchange-quote-tron.js",
+        "/exchange-quote-evm.js",
+    ] {
+        assert!(page.contains(asset), "/exchange misses {asset}");
+    }
+    assert!(
+        page.contains("id=\"exchange-from\""),
+        "missing the from picker"
+    );
+    assert!(page.contains("id=\"exchange-to\""), "missing the to picker");
+    assert!(
+        page.contains("id=\"exchange-amount\""),
+        "missing the amount field"
+    );
+    assert!(
+        page.contains("id=\"exchange-slippage\""),
+        "missing slippage"
+    );
+    assert!(
+        page.contains("data-nav=\"exchange\""),
+        "missing the nav entry"
+    );
+    assert!(
+        !page.contains("type=\"password\""),
+        "/exchange must not ask for a key"
+    );
+    assert!(
+        !page.to_ascii_lowercase().contains("private key"),
+        "/exchange is read-only and has no key input"
+    );
+
+    for (path, marker) in [
+        ("/exchange.js", "RotorExchangePage"),
+        ("/exchange-core.js", "makeQuote"),
+        (
+            "/exchange-quote-tron.js",
+            "getAmountsOut(uint256,address[])",
+        ),
+        ("/exchange-quote-evm.js", "d06ca61f"),
+    ] {
+        let (status, headers, body) = raw(addr, "GET", path, None, None);
+        assert_eq!(status, 200, "{path}");
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("application/javascript"),
+            "{path}: {headers}"
+        );
+        assert!(body.contains(marker), "{path} misses {marker}");
+    }
+    let (_, _, tron) = raw(addr, "GET", "/exchange-quote-tron.js", None, None);
+    assert!(tron.contains("RotorProviders"));
+    assert!(!tron.contains("https://api.trongrid.io"));
+    let (_, _, evm) = raw(addr, "GET", "/exchange-quote-evm.js", None, None);
+    assert!(evm.contains("eth_call"));
+    assert!(!evm.contains("https://bsc-rpc.publicnode.com"));
+
+    let (status, _, sitemap) = raw(addr, "GET", "/sitemap.xml", None, None);
+    assert_eq!(status, 200);
+    assert!(
+        sitemap.contains("/exchange</loc>"),
+        "sitemap missing /exchange"
+    );
 
     handle.shutdown();
 }
