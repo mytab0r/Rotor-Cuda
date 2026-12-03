@@ -22,6 +22,7 @@
    * the markup. */
   var DEFAULT_SLIPPAGE = '0.5';
   var EXCHANGE_ASSETS = ['tron', 'evm'];
+var CROSS_CHAIN_ASSETS = ['tron', 'evm', 'arbitrum', 'bnb', 'ethereum', 'optimism', 'base', 'polygon', 'avalanche', 'zksync'];
 
   function errorText(err) {
     return err && err.message ? err.message : String(err);
@@ -155,15 +156,22 @@
     return (from.native && toAddress === wrapped) || (to.native && fromAddress === wrapped);
   }
 
-  /* D2: a pair is legal only when both assets come from the catalog, live on
-   * the same chain, and that chain has a configured router. "No route" is an
-   * explicit answer, never a zero. */
+  /* D2: a pair is legal only when both assets come from the catalog.
+   * Same-chain: both on the same chain with a configured router.
+   * Cross-chain: different chains, handled by the Symbiosis adapter.
+   * "No route" is an explicit answer, never a zero. */
   function checkPair(from, to) {
     if (!from || !to) return { legal: false, reason: 'Choose both assets.' };
     if (from.chain !== to.chain) {
+      // Cross-chain: check if Symbiosis can route this pair
+      var crossChainFrom = CROSS_CHAIN_ASSETS.indexOf(from.chain) !== -1 || CROSS_CHAIN_ASSETS.indexOf(from.family) !== -1;
+      var crossChainTo = CROSS_CHAIN_ASSETS.indexOf(to.chain) !== -1 || CROSS_CHAIN_ASSETS.indexOf(to.family) !== -1;
+      if (crossChainFrom && crossChainTo) {
+        return { legal: true, reason: '', crossChain: true };
+      }
       return {
         legal: false,
-        reason: 'Different networks: cross-chain quotes are not part of this read-only slice.'
+        reason: 'Cross-chain quotes are not available for ' + from.chainName + ' → ' + to.chainName + '.'
       };
     }
     if (sameUnderlying(from, to)) {
@@ -175,14 +183,19 @@
         reason: 'No router is configured for ' + from.chainName + '; this pair has no route.'
       };
     }
-    return { legal: true, reason: '' };
+    return { legal: true, reason: '', crossChain: false };
   }
 
   /* The router sees the native asset as its wrapped contract. The middle hop
-   * keeps one universal path shape on both families: [in, wrapped, out]. */
+   * keeps one universal path shape on both families: [in, wrapped, out].
+   * For cross-chain, the path is provided by the Symbiosis adapter. */
   function routePath(from, to) {
     var pair = checkPair(from, to);
     if (!pair.legal) throw new Error(pair.reason);
+    if (pair.crossChain) {
+      // Cross-chain path is handled by the Symbiosis adapter
+      return [from.address || from.wrapped, to.address || to.wrapped].filter(Boolean);
+    }
     var wrapped = from.wrapped;
     if (typeof wrapped !== 'string' || !wrapped) {
       throw new Error('The chain swap data carries no wrapped contract.');
@@ -392,6 +405,8 @@
     DEFAULT_TTL_MS: DEFAULT_TTL_MS,
     DEFAULT_SLIPPAGE: DEFAULT_SLIPPAGE,
     MAX_SLIPPAGE_BPS: MAX_SLIPPAGE_BPS,
+    EXCHANGE_ASSETS: EXCHANGE_ASSETS,
+    CROSS_CHAIN_ASSETS: CROSS_CHAIN_ASSETS,
     buildCatalog: buildCatalog,
     catalog: catalog,
     assetKey: assetKey,

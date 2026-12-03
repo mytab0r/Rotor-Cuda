@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Exchange — same-chain swap, reviewed and signed locally | Crypto</title>
-<meta name="description" content="Pick any two assets on the same network and get a router quote with a locked minimum. Approve and swap are built and signed locally: the review shows the exact calldata, the key never leaves this tab, and only the signed transaction is broadcast.">
+<title>Exchange — same-chain and cross-chain swap, reviewed and signed locally | Crypto</title>
+<meta name="description" content="Pick any two assets on any supported network. Same-chain quotes use the chain's own router; cross-chain quotes use Symbiosis. The quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Sign locally with a pasted key: the key never leaves this tab — only the signed transaction is broadcast.">
 <link rel="canonical" href="https://rotor.pxbt.app/exchange">
 <link rel="stylesheet" href="/site.css">
 <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -37,15 +37,15 @@
       <span class="key-hero-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-retry"></use></svg></span>
       <div>
         <h1 id="exchange-title">Exchange</h1>
-        <p class="key-tagline">Pick any two assets on the same network. The chain's own router prices the route; the quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Sign locally with a pasted key: the key never leaves this tab — only the signed transaction is broadcast.</p>
-        <div class="key-badges"><span>Sign locally</span><span>No key server</span><span>Same chain</span></div>
+        <p class="key-tagline">Pick any two assets on any supported network. Same-chain quotes use the chain's own router; cross-chain quotes use Symbiosis. The quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Sign locally with a pasted key: the key never leaves this tab — only the signed transaction is broadcast.</p>
+        <div class="key-badges"><span>Sign locally</span><span>No key server</span><span>Same chain + Cross-chain</span></div>
       </div>
     </div>
   </section>
 
   <section class="card">
     <h2>1. Pair and amount</h2>
-    <p class="muted key-help">Both sides must be on one network. A pair with no router answers “no route” — never a zero.</p>
+    <p class="muted key-help">Same-chain pairs use the network's router. Cross-chain pairs (e.g., TRX → USDC on Arbitrum) use Symbiosis. A pair with no route answers "no route" — never a zero.</p>
     <form id="exchange-form" class="exchange-form" autocomplete="off">
       <label class="field" for="exchange-from">
         <span class="field__label">From asset (network + asset)</span>
@@ -82,6 +82,7 @@
     <p id="exchange-expired" class="notice" role="alert" hidden>Quote expired — refresh it to get the current route and minimum.</p>
     <div class="key-buttons exchange-actions">
       <button type="button" id="exchange-refresh">Refresh quote</button>
+      <button type="button" class="primary" id="exchange-review">Review &amp; sign</button>
     </div>
   </section>
 
@@ -113,9 +114,16 @@
     <p class="muted status-line" id="exchange-sign-status" role="status" aria-live="polite"></p>
   </section>
 
+  <section class="card" id="exchange-status-card" hidden>
+    <h2>5. Status</h2>
+    <dl class="key-form-list" id="exchange-status-rows"></dl>
+    <p class="muted key-help" id="exchange-status-note"></p>
+    <p id="exchange-status-error" class="error key-error" role="alert" hidden></p>
+  </section>
+
   <section class="card">
     <h2>What this page does and does not do</h2>
-    <p class="muted key-help">The quote is a public <code>getAmountsOut</code> simulation against the chain's configured router: SunSwap V2 on TRON and a Uniswap V2-compatible router on BNB Chain. Execution is approve (when the allowance needs it) then swap, built locally and signed in this tab with the key you paste; the review shows the exact calldata and the pinned minimum before anything is signed. Only the signed transaction leaves the page, broadcast to the SSOT-declared provider. The key never reaches a request.</p>
+    <p class="muted key-help">Same-chain quotes are public <code>getAmountsOut</code> simulations against the chain's configured router: SunSwap V2 on TRON and a Uniswap V2-compatible router on BNB Chain. Cross-chain quotes use Symbiosis (<code>api.symbiosis.finance</code>). Execution is approve (when the allowance needs it) then swap, built locally and signed in this tab with the key you paste; the review shows the exact calldata and the pinned minimum before anything is signed. Only the signed transaction leaves the page, broadcast to the SSOT-declared provider. The key never reaches a request. For cross-chain, the source transaction is signed here and the provider completes the destination side; status is polled from the provider.</p>
   </section>
 </main>
 
@@ -124,8 +132,9 @@
 <script src="/exchange-core.js"></script>
 <script src="/exchange-quote-tron.js"></script>
 <script src="/exchange-quote-evm.js"></script>
+<script src="/exchange-quote-symbiosis.js"></script>
+<script src="/exchange-exec-cross.js"></script>
 <script src="/wallet-evm.js"></script>
-<script src="/exchange-exec.js"></script>
 <script src="/exchange.js"></script>
 <script src="/site.js"></script>
 </body>
