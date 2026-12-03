@@ -623,6 +623,82 @@ test("a wasm trap still zeroes the request and deallocates", () => {
   assert.equal(log.clear, 1);
 });
 
+
+/* ------------------------------------------------------- swap validation */
+
+test("confirm refuses a swap review without a minimum received", async () => {
+  const prepareMock = rpcMock(BASE_ANSWERS);
+  const review = await evm.prepareTransaction({
+    action: { kind: 'swap', to: '0x3535353535353535353535353535353535353535', data: '0x12345678', value: '0', minimum: '1000' },
+    from: FROM,
+    fetchJson: prepareMock.fetchJson,
+    unsigned: () => UNSIGNED
+  });
+  // The swapMinimum should be set from action.minimum
+  assert.ok(review.swapMinimum !== undefined && review.swapMinimum !== null);
+  // Mutate the review to remove swapMinimum
+  delete review.swapMinimum;
+  const sendMock = rpcMock({ eth_chainId: CHAIN, eth_sendRawTransaction: TX_HASH });
+  let signCalls = 0;
+  await assert.rejects(
+    () =>
+      evm.confirmTransaction({
+        review,
+        fetchJson: sendMock.fetchJson,
+        unsigned: () => UNSIGNED,
+        sign() {
+          signCalls += 1;
+          return SIGNED;
+        }
+      }),
+    /swap carries no minimum received/
+  );
+  assert.equal(signCalls, 0);
+});
+
+test("confirm refuses a swap review with malformed calldata", async () => {
+  const prepareMock = rpcMock(BASE_ANSWERS);
+  const review = await evm.prepareTransaction({
+    action: { kind: 'swap', to: '0x3535353535353535353535353535353535353535', data: '0x12345678', value: '0', minimum: '1000' },
+    from: FROM,
+    fetchJson: prepareMock.fetchJson,
+    unsigned: () => UNSIGNED
+  });
+  // Mutate the review dataHex to be malformed
+  review.dataHex = '0xZZZ';
+  const sendMock = rpcMock({ eth_chainId: CHAIN, eth_sendRawTransaction: TX_HASH });
+  let signCalls = 0;
+  await assert.rejects(
+    () =>
+      evm.confirmTransaction({
+        review,
+        fetchJson: sendMock.fetchJson,
+        unsigned: () => UNSIGNED,
+        sign() {
+          signCalls += 1;
+          return SIGNED;
+        }
+      }),
+    /swap calldata is missing or malformed/
+  );
+  assert.equal(signCalls, 0);
+});
+
+test("prepareTransaction refuses a swap with invalid router", async () => {
+  const prepareMock = rpcMock(BASE_ANSWERS);
+  await assert.rejects(
+    () =>
+      evm.prepareTransaction({
+        action: { kind: 'swap', to: 'not-an-address', data: '0x1234', value: '0', minimum: '1000' },
+        from: FROM,
+        fetchJson: prepareMock.fetchJson,
+        unsigned: () => UNSIGNED
+      }),
+    /swap router is invalid/
+  );
+});
+
+
 let failed = 0;
 for (const { name, fn } of cases) {
   try {
