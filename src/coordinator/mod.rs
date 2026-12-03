@@ -7596,20 +7596,24 @@ mod tests {
             "/exchange-core.js",
             "/exchange-quote-tron.js",
             "/exchange-quote-evm.js",
+            "/wallet-evm.js",
+            "/exchange-exec.js",
         ] {
             assert!(page.contains(asset), "/exchange does not load {asset}");
         }
         assert!(page.contains("id=\"exchange-from\""));
         assert!(page.contains("id=\"exchange-to\""));
         assert!(
-            !page.contains("type=\"password\""),
-            "/exchange is read-only and must not ask for a key"
+            page.contains("type=\"password\""),
+            "/exchange now asks for a key to sign locally"
         );
         for asset in [
             "/exchange.js",
             "/exchange-core.js",
             "/exchange-quote-tron.js",
             "/exchange-quote-evm.js",
+            "/wallet-evm.js",
+            "/exchange-exec.js",
         ] {
             let (script, content_type) =
                 static_asset(asset).unwrap_or_else(|| panic!("{asset} is embedded"));
