@@ -137,6 +137,7 @@ const EXCHANGE_CORE_JS: &str = include_str!("../../apps/site/exchange-core.js");
 const EXCHANGE_QUOTE_TRON_JS: &str = include_str!("../../apps/site/exchange-quote-tron.js");
 const EXCHANGE_QUOTE_EVM_JS: &str = include_str!("../../apps/site/exchange-quote-evm.js");
 const TRON_TX_JS: &str = include_str!("../../apps/site/tron-tx.js");
+const EXCHANGE_EXEC_JS: &str = include_str!("../../apps/site/exchange-exec.js");
 const SEARCH_JS: &str = include_str!("../../apps/site/search.js");
 const THEME_JS: &str = include_str!("../../apps/site/theme.js");
 const CHAINS_GENERATED_JS: &str = include_str!("../../apps/site/chains.generated.js");
@@ -2165,6 +2166,10 @@ fn static_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         )),
         "/exchange-quote-evm.js" => Some((
             EXCHANGE_QUOTE_EVM_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-exec.js" => Some((
+            EXCHANGE_EXEC_JS.as_bytes(),
             "application/javascript; charset=utf-8",
         )),
         "/tron-tx.js" => Some((
