@@ -636,6 +636,7 @@ test("confirm refuses a swap review without a minimum received", async () => {
   });
   // The swapMinimum should be set from action.minimum
   assert.ok(review.swapMinimum !== undefined && review.swapMinimum !== null);
+  assert.ok(review.isSwap === true);
   // Mutate the review to remove swapMinimum
   delete review.swapMinimum;
   const sendMock = rpcMock({ eth_chainId: CHAIN, eth_sendRawTransaction: TX_HASH });
@@ -664,6 +665,7 @@ test("confirm refuses a swap review with malformed calldata", async () => {
     fetchJson: prepareMock.fetchJson,
     unsigned: () => UNSIGNED
   });
+  assert.ok(review.isSwap === true);
   // Mutate the review dataHex to be malformed
   review.dataHex = '0xZZZ';
   const sendMock = rpcMock({ eth_chainId: CHAIN, eth_sendRawTransaction: TX_HASH });
