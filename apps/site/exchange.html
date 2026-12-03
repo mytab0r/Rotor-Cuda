@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Exchange quote — any asset on one network, locked for 60 seconds | Crypto</title>
-<meta name="description" content="Pick any two assets on the same network and get a read-only router quote: route, expected and minimum received, fees, provider and a 60-second lock. No key, no signature on this page.">
+<title>Exchange — same-chain swap, reviewed and signed locally | Crypto</title>
+<meta name="description" content="Pick any two assets on the same network and get a router quote with a locked minimum. Approve and swap are built and signed locally: the review shows the exact calldata, the key never leaves this tab, and only the signed transaction is broadcast.">
 <link rel="canonical" href="https://rotor.pxbt.app/exchange">
 <link rel="stylesheet" href="/site.css">
 <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -36,9 +36,9 @@
     <div class="key-hero-head">
       <span class="key-hero-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ui-retry"></use></svg></span>
       <div>
-        <h1 id="exchange-title">Exchange quote</h1>
-        <p class="key-tagline">Pick any two assets on the same network. The chain's own router prices the route; the quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Read-only: this page never asks for a key and never signs.</p>
-        <div class="key-badges"><span>Read-only</span><span>No key</span><span>Same chain</span></div>
+        <h1 id="exchange-title">Exchange</h1>
+        <p class="key-tagline">Pick any two assets on the same network. The chain's own router prices the route; the quote shows the route, the expected and minimum received, the fees and the provider, and stays locked for 60 seconds. Sign locally with a pasted key: the key never leaves this tab — only the signed transaction is broadcast.</p>
+        <div class="key-badges"><span>Sign locally</span><span>No key server</span><span>Same chain</span></div>
       </div>
     </div>
   </section>
@@ -85,9 +85,37 @@
     </div>
   </section>
 
+  <section class="card" id="exchange-review" hidden>
+    <h2>3. Review before signing</h2>
+    <dl class="key-form-list" id="exchange-review-rows"></dl>
+    <p class="muted key-help">Unsigned transaction — the exact bytes that will be signed (the approve first when the allowance needs one):</p>
+    <code class="mono detail-value" id="exchange-review-calldata"></code>
+    <div class="key-buttons exchange-actions">
+      <button type="button" id="exchange-review-cancel">Back to the quote</button>
+    </div>
+    <p id="exchange-review-error" class="error key-error" role="alert" hidden></p>
+  </section>
+
+  <section class="card" id="exchange-sign-card" hidden>
+    <h2>4. Sign and broadcast</h2>
+    <p class="muted key-help">Paste the key for the sell network. It is used by the local signing core in this tab only: it never enters a request, and it is cleared after signing.</p>
+    <form id="exchange-sign-form" class="key-form" autocomplete="off">
+      <label class="field" for="exchange-key">
+        <span class="field__label" id="exchange-key-label">Private key (0x hex or WIF)</span>
+        <input class="field__control mono" id="exchange-key" type="password" spellcheck="false" autocomplete="off" aria-describedby="exchange-key-help">
+      </label>
+      <p class="muted key-help" id="exchange-key-help">Derived address: <span class="mono" id="exchange-address">—</span></p>
+      <div class="key-buttons exchange-actions">
+        <button type="submit" class="primary" id="exchange-sign">Sign and broadcast</button>
+      </div>
+    </form>
+    <p id="exchange-sign-error" class="error key-error" role="alert" hidden></p>
+    <p class="muted status-line" id="exchange-sign-status" role="status" aria-live="polite"></p>
+  </section>
+
   <section class="card">
     <h2>What this page does and does not do</h2>
-    <p class="muted key-help">The quote is a public <code>getAmountsOut</code> simulation against the chain's configured router: SunSwap V2 on TRON and a Uniswap V2-compatible router on BNB Chain. It reads only public data. This slice has no signing, no approval and no key input; the wallet's own swap flow owns execution.</p>
+    <p class="muted key-help">The quote is a public <code>getAmountsOut</code> simulation against the chain's configured router: SunSwap V2 on TRON and a Uniswap V2-compatible router on BNB Chain. Execution is approve (when the allowance needs it) then swap, built locally and signed in this tab with the key you paste; the review shows the exact calldata and the pinned minimum before anything is signed. Only the signed transaction leaves the page, broadcast to the SSOT-declared provider. The key never reaches a request.</p>
   </section>
 </main>
 
@@ -96,6 +124,8 @@
 <script src="/exchange-core.js"></script>
 <script src="/exchange-quote-tron.js"></script>
 <script src="/exchange-quote-evm.js"></script>
+<script src="/wallet-evm.js"></script>
+<script src="/exchange-exec.js"></script>
 <script src="/exchange.js"></script>
 <script src="/site.js"></script>
 </body>

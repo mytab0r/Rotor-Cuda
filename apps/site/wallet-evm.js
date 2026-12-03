@@ -930,6 +930,29 @@
     return contract;
   }
 
+  /* A swap review is only signable when the router, the calldata and the
+   * pinned minimum the exchange reviewed are still exactly what will be
+   * signed. The pinned minimum is the on-chain amountOutMin bound: a review
+   * mutated after preparation must not sign a swap without it. */
+  function assertReviewedSwap(review) {
+    var router;
+    try {
+      router = normalizeAddress(review.to, 'router');
+    } catch (err) {
+      throw new Error('The reviewed router is invalid: ' + errorText(err) +
+        ' Refusing to sign.');
+    }
+    if (typeof review.dataHex !== 'string' || review.dataHex === '0x' ||
+        review.dataHex.length < 10 || !/^0x[0-9a-fA-F]*$/.test(review.dataHex) ||
+        review.dataHex.length % 2) {
+      throw new Error('The reviewed swap calldata is missing or malformed. Refusing to sign.');
+    }
+    if (typeof review.swapMinimum !== 'bigint' || review.swapMinimum < 0n) {
+      throw new Error('The reviewed swap carries no minimum received; refusing to sign.');
+    }
+    return router;
+  }
+
   function bufferedGasLimit(estimate) {
     var percent = 100n + GAS_BUFFER_PERCENT;
     var buffered = (estimate * percent + 99n) / 100n;
@@ -1456,14 +1479,56 @@
     var action = settings.action || null;
     var isRevoke = false;
     var isGrant = false;
+    var isSwap = false;
     var spender = null;
     var grantUnlimited = false;
     var grantAmountText = null;
+    var swapMinimum = null;
     var validated;
     if (action) {
-      if (action.kind !== 'revoke' && action.kind !== 'grant') {
+      if (action.kind !== 'revoke' && action.kind !== 'grant' && action.kind !== 'swap') {
         throw new Error('Unsupported token action.');
       }
+      if (action.kind === 'swap') {
+        /* The exchange builds the router calldata and the pinned minimum in
+         * exchange-exec.js; this kernel only validates and signs them. The
+         * value is the atomic native amount that travels with the call
+         * (zero for a token-in swap). */
+        isSwap = true;
+        var router;
+        try {
+          router = normalizeAddress(action.to, 'router');
+        } catch (err) {
+          throw new Error('The swap router is invalid: ' + errorText(err));
+        }
+        var swapData;
+        try {
+          swapData = normalizeData(action.data);
+        } catch (err) {
+          throw new Error('The swap calldata is invalid: ' + errorText(err));
+        }
+        if (swapData === '0x') {
+          throw new Error('A swap without calldata cannot be signed.');
+        }
+        var swapValue = asAtomic(action.value, 'swap value');
+        if (swapValue < 0n) throw new Error('The swap value must not be negative.');
+        swapMinimum = action.minimum === undefined || action.minimum === null
+          ? null
+          : asAtomic(action.minimum, 'swap minimum');
+        validated = {
+          errors: {},
+          values: {
+            to: router,
+            token: '',
+            amountText: '',
+            value: swapValue,
+            data: swapData,
+            gasLimit: null,
+            maxFee: null,
+            priorityFee: null
+          }
+        };
+      } else {
       var actionContract;
       try {
         actionContract = normalizeAddress(action.token, 'token contract');
@@ -1505,6 +1570,7 @@
           priorityFee: null
         }
       };
+      }
     } else {
       validated = validateForm(settings.form);
       var formInput = settings.form || {};
@@ -1655,7 +1721,7 @@
             });
           });
         }
-        if (!values.token) return null;
+        if (!values.token || isSwap) return null;
         return readTokenMetadata(settings.fetchJson, chosen, network, values.token, from,
           values.to, values.amountText).then(function (meta) {
           tokenMeta = meta;
@@ -1738,10 +1804,13 @@
         var symbol = settings.nativeSymbol || network.symbol;
         if (!network.testnet) {
           assertFeeCap(network, gasLimit, maxFee);
-          if (values.token) {
-            assertFeeBalance(network, balance, gasLimit * maxFee);
-          } else {
+          if (isSwap) {
+            /* A swap moves value only when the sell asset is the wrapped
+             * native coin; the fee still has to fit the native balance and
+             * the value rides inside totalMaxCost. */
             assertSufficientBalance(network, balance, totalMaxCost);
+          } else {
+            assertFeeBalance(network, balance, gasLimit * maxFee);
           }
         }
         var fields = {
@@ -1784,9 +1853,11 @@
             feeCapWei: network.feeCapWei,
             from: from,
             to: (isRevoke || isGrant) ? values.token : values.to,
-            isToken: !isRevoke && !isGrant && values.token !== null,
+            isToken: !isRevoke && !isGrant && !isSwap && values.token !== null,
             isRevoke: isRevoke,
             isGrant: isGrant,
+            isSwap: isSwap,
+            swapMinimum: swapMinimum,
             spender: spender,
             spenderIsContract: spenderIsContract,
             approvalAmountWei: isGrant ? grantAmountWei : (isRevoke ? 0n : null),
@@ -1850,6 +1921,33 @@
     return prepareTransaction(settings);
   }
 
+  /* Sign a router swap the exchange built: the calldata and the pinned
+   * minimum come from exchange-exec.js, the pipeline stays the shared kernel
+   * (chain id, arm, nonce, fee cap, estimateGas, review, unsigned pin).
+   * options: { to, data, value, minimum, from, fetchJson, providerUrl?,
+   *            providers?, unsigned, expectedChainId?, mainnetArmed?,
+   *            chainName? } */
+  function prepareSwap(options) {
+    var settings = Object.assign({}, options || {});
+    settings.action = {
+      kind: 'swap',
+      to: settings.to,
+      data: settings.data,
+      value: settings.value,
+      minimum: settings.minimum
+    };
+    return prepareTransaction(settings);
+  }
+
+  /* A BigInt or an atomic decimal string, nothing else: a float amount cannot
+   * enter the signing path. */
+  function asAtomic(value, what) {
+    if (typeof value === 'bigint') return value;
+    if (typeof value === 'string' && /^\d+$/.test(value)) return BigInt(value);
+    throw new Error('The ' + what + ' must be a BigInt or an atomic decimal string, not ' +
+      typeof value + '.');
+  }
+
   /* options: { review, fetchJson, sign(fields) -> signed hex,
    *            mainnetArmed? } */
   async function confirmTransaction(options) {
@@ -1874,6 +1972,8 @@
       signTo = assertReviewedRevoke(review);
     } else if (review.isGrant) {
       signTo = assertReviewedGrant(review);
+    } else if (review.isSwap) {
+      signTo = assertReviewedSwap(review);
     } else if (review.isToken) {
       signTo = assertReviewedTokenTransfer(review);
     } else if (!network.testnet) {
@@ -1977,6 +2077,7 @@
     scanApprovals: scanApprovals,
     prepareRevoke: prepareRevoke,
     prepareGrant: prepareGrant,
+    prepareSwap: prepareSwap,
     decodeTokenSymbol: decodeTokenSymbol,
     TOKEN_DATA_ERROR: TOKEN_DATA_ERROR,
     APPROVAL_TOPIC: APPROVAL_TOPIC,

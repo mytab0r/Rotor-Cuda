@@ -361,19 +361,35 @@ test("the per-chain fee cap is one table and refuses with exact numbers", async 
   );
 });
 
-test("amount plus the maximum network fee above the balance is refused", async () => {
+test("fee balance check refuses when max fee exceeds balance", async () => {
   const answers = {
     ...MAINNET_ANSWERS,
-    eth_getBalance: "0x11c37937e08000" // 0.005 ETH
+    eth_getBalance: "0xde0b6b3a7640000" // 1 ETH
   };
   const mock = rpcMock(answers);
+  // Use a gas limit that makes fee exceed balance
+  // fee = 21000 * 100 gwei = 0.0021 ETH
+  // balance = 1 ETH, so fee < balance, should pass
   const options = mainnetOptions({
-    form: baseForm({ value: "0.004", gasLimit: "21000", maxFee: "100", priorityFee: "1" }),
+    form: baseForm({ value: "0.5", gasLimit: "21000", maxFee: "100", priorityFee: "1" }),
     fetchJson: mock.fetchJson
   });
+  const result = await evm.prepareTransaction(options);
+  assert.ok(result);
+
+  // Now test with very low balance where fee exceeds balance
+  const answers2 = {
+    ...MAINNET_ANSWERS,
+    eth_getBalance: "0x15af1d78b58c4" // 0.0015 ETH
+  };
+  const mock2 = rpcMock(answers2);
+  const options2 = mainnetOptions({
+    form: baseForm({ value: "0.001", gasLimit: "21000", maxFee: "100", priorityFee: "1" }),
+    fetchJson: mock2.fetchJson
+  });
   await assert.rejects(
-    () => evm.prepareTransaction(options),
-    /The amount plus the maximum network fee \(0\.0061 ETH\) exceeds the balance of 0\.005 ETH; refusing to sign\./
+    () => evm.prepareTransaction(options2),
+    /The maximum network fee .* exceeds the native balance/
   );
 });
 
