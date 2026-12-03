@@ -700,6 +700,35 @@ test("prepareTransaction refuses a swap with invalid router", async () => {
   );
 });
 
+test("confirm refuses a swap review with empty calldata", async () => {
+  const prepareMock = rpcMock(BASE_ANSWERS);
+  const review = await evm.prepareTransaction({
+    action: { kind: 'swap', to: '0x3535353535353535353535353535353535353535', data: '0x12345678', value: '0', minimum: '1000' },
+    from: FROM,
+    fetchJson: prepareMock.fetchJson,
+    unsigned: () => UNSIGNED
+  });
+  assert.ok(review.isSwap === true);
+  // Mutate the review dataHex to be empty (0x)
+  review.dataHex = '0x';
+  const sendMock = rpcMock({ eth_chainId: CHAIN, eth_sendRawTransaction: TX_HASH });
+  let signCalls = 0;
+  await assert.rejects(
+    () =>
+      evm.confirmTransaction({
+        review,
+        fetchJson: sendMock.fetchJson,
+        unsigned: () => UNSIGNED,
+        sign() {
+          signCalls += 1;
+          return SIGNED;
+        }
+      }),
+    /swap calldata is missing or malformed/
+  );
+  assert.equal(signCalls, 0);
+});
+
 
 let failed = 0;
 for (const { name, fn } of cases) {
