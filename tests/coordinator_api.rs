@@ -2216,6 +2216,8 @@ fn exchange_route_is_served_read_only() {
         "/exchange-core.js",
         "/exchange-quote-tron.js",
         "/exchange-quote-evm.js",
+        "/wallet-evm.js",
+        "/exchange-exec.js",
     ] {
         assert!(page.contains(asset), "/exchange misses {asset}");
     }
@@ -2237,12 +2239,12 @@ fn exchange_route_is_served_read_only() {
         "missing the nav entry"
     );
     assert!(
-        !page.contains("type=\"password\""),
-        "/exchange must not ask for a key"
+        page.contains("type=\"password\""),
+        "/exchange now asks for a key to sign locally"
     );
     assert!(
-        !page.to_ascii_lowercase().contains("private key"),
-        "/exchange is read-only and has no key input"
+        page.to_ascii_lowercase().contains("private key"),
+        "/exchange now has a key input for local signing"
     );
 
     for (path, marker) in [
@@ -2253,6 +2255,8 @@ fn exchange_route_is_served_read_only() {
             "getAmountsOut(uint256,address[])",
         ),
         ("/exchange-quote-evm.js", "d06ca61f"),
+        ("/wallet-evm.js", "RotorEvmSend"),
+        ("/exchange-exec.js", "RotorExchangeExec"),
     ] {
         let (status, headers, body) = raw(addr, "GET", path, None, None);
         assert_eq!(status, 200, "{path}");
