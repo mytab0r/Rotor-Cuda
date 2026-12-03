@@ -312,7 +312,7 @@ await testAsync("the TRON adapter surfaces a reverted constant call", async () =
 
 /* ------------------------------------------------------------------- page */
 
-test("the exchange page loads the modules in order and has no key field", () => {
+test("the exchange page loads the modules in order and has the sign step", () => {
   const html = readFileSync(new URL("./exchange.html", import.meta.url), "utf8");
   const order = [
     "/wallet-swap.js",
@@ -320,6 +320,8 @@ test("the exchange page loads the modules in order and has no key field", () => 
     "/exchange-core.js",
     "/exchange-quote-tron.js",
     "/exchange-quote-evm.js",
+    "/wallet-evm.js",
+    "/exchange-exec.js",
     "/exchange.js"
   ];
   let last = -1;
@@ -335,9 +337,10 @@ test("the exchange page loads the modules in order and has no key field", () => 
   assert.match(html, /id="exchange-countdown"/);
   assert.equal(core.DEFAULT_SLIPPAGE, "0.5");
   assert.doesNotMatch(html, /id="exchange-slippage"[^>]*value=/, "the default slippage lives in exchange-core.js");
-  assert.doesNotMatch(html, /when you sign/i, "the read-only page must not claim a signature");
-  assert.doesNotMatch(html, /type="password"/i);
-  assert.doesNotMatch(html, /name="key"|private key|seed phrase/i);
+  assert.match(html, /id="exchange-review"/, "review section exists");
+  assert.match(html, /id="exchange-sign-card"/, "sign card exists");
+  assert.match(html, /id="exchange-key"/, "key input exists");
+  assert.match(html, /id="exchange-sign"/, "sign button exists");
   assert.equal((html.match(/<nav class="breadcrumbs"/g) || []).length, 1);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
 });
