@@ -1804,7 +1804,7 @@
         var symbol = settings.nativeSymbol || network.symbol;
         if (!network.testnet) {
           assertFeeCap(network, gasLimit, maxFee);
-          if (values.token || isSwap) {
+          if (isSwap) {
             /* A swap moves value only when the sell asset is the wrapped
              * native coin; the fee still has to fit the native balance and
              * the value rides inside totalMaxCost. */
