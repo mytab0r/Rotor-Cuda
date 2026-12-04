@@ -1,6 +1,6 @@
 [package]
 name = "rotor"
-version = "2.13.0"
+version = "2.14.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Rust port of the Rotor-Cuda CPU key search"
