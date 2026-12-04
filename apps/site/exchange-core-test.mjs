@@ -356,6 +356,35 @@ test("the adapters carry no provider host literal", () => {
   }
 });
 
+/* ------------------------------------------------------------ mutation guard */
+test("cross-chain check: chain in list but family not in list still allows cross-chain", () => {
+  // Mock asset with chain in CROSS_CHAIN_ASSETS but family NOT in it
+  // This would fail if the mutation flips !== to === on the chain check
+  const mockFrom = { ...BNB, chain: 'arbitrum', family: 'unknown-family-xyz', chainName: 'Arbitrum' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, true, "chain in list but family not should still be legal");
+  assert.equal(pair.crossChain, true);
+});
+
+test("cross-chain check: family in list but chain not in list still allows cross-chain", () => {
+  // Mock asset with family in CROSS_CHAIN_ASSETS but chain NOT in it
+  const mockFrom = { ...BNB, chain: 'unknown-chain-xyz', family: 'evm', chainName: 'Unknown' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, true, "family in list but chain not should still be legal");
+  assert.equal(pair.crossChain, true);
+});
+
+test("cross-chain check: neither chain nor family in list rejects cross-chain", () => {
+  // Both chain and family NOT in CROSS_CHAIN_ASSETS
+  const mockFrom = { ...BNB, chain: 'bitcoin', family: 'btc', chainName: 'Bitcoin' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, false, "neither in list should reject cross-chain");
+  assert.match(pair.reason, /Cross-chain quotes are not available/);
+});
+
 if (failed) {
   console.error(`${failed} test(s) failed`);
   process.exit(1);
