@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.14.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.13.0...v2.14.0) (2026-12-04)
+
+
+### Features
+
+* **exchange:** same-chain execute — approve then swap, reviewed and signed locally (ROT-610) ([#614](https://github.com/mytab0r/Rotor-Cuda/issues/614)) ([bddbcde](https://github.com/mytab0r/Rotor-Cuda/commit/bddbcde6f34035d3a7c82f2197a0fdaf7874e7b1)), closes [#610](https://github.com/mytab0r/Rotor-Cuda/issues/610)
+* **exchange:** Symbiosis cross-chain swap execution (ROT-611) ([#616](https://github.com/mytab0r/Rotor-Cuda/issues/616)) ([27b8c31](https://github.com/mytab0r/Rotor-Cuda/commit/27b8c3136a9e9cf2ec7a998cf93f7f2fd6ea707f)), closes [#611](https://github.com/mytab0r/Rotor-Cuda/issues/611)
+
 ## [2.13.0](https://github.com/mytab0r/Rotor-Cuda/compare/v2.12.1...v2.13.0) (2026-12-02)
 
 
