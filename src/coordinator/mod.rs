@@ -136,6 +136,8 @@ const EXCHANGE_JS: &str = include_str!("../../apps/site/exchange.js");
 const EXCHANGE_CORE_JS: &str = include_str!("../../apps/site/exchange-core.js");
 const EXCHANGE_QUOTE_TRON_JS: &str = include_str!("../../apps/site/exchange-quote-tron.js");
 const EXCHANGE_QUOTE_EVM_JS: &str = include_str!("../../apps/site/exchange-quote-evm.js");
+const EXCHANGE_QUOTE_SYMBIOSIS_JS: &str = include_str!("../../apps/site/exchange-quote-symbiosis.js");
+const EXCHANGE_EXEC_CROSS_JS: &str = include_str!("../../apps/site/exchange-exec-cross.js");
 const TRON_TX_JS: &str = include_str!("../../apps/site/tron-tx.js");
 const EXCHANGE_EXEC_JS: &str = include_str!("../../apps/site/exchange-exec.js");
 const SEARCH_JS: &str = include_str!("../../apps/site/search.js");
@@ -2166,6 +2168,14 @@ fn static_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         )),
         "/exchange-quote-evm.js" => Some((
             EXCHANGE_QUOTE_EVM_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-quote-symbiosis.js" => Some((
+            EXCHANGE_QUOTE_SYMBIOSIS_JS.as_bytes(),
+            "application/javascript; charset=utf-8",
+        )),
+        "/exchange-exec-cross.js" => Some((
+            EXCHANGE_EXEC_CROSS_JS.as_bytes(),
             "application/javascript; charset=utf-8",
         )),
         "/exchange-exec.js" => Some((
@@ -7601,8 +7611,9 @@ mod tests {
             "/exchange-core.js",
             "/exchange-quote-tron.js",
             "/exchange-quote-evm.js",
+            "/exchange-quote-symbiosis.js",
+            "/exchange-exec-cross.js",
             "/wallet-evm.js",
-            "/exchange-exec.js",
         ] {
             assert!(page.contains(asset), "/exchange does not load {asset}");
         }
@@ -7617,8 +7628,9 @@ mod tests {
             "/exchange-core.js",
             "/exchange-quote-tron.js",
             "/exchange-quote-evm.js",
+            "/exchange-quote-symbiosis.js",
+            "/exchange-exec-cross.js",
             "/wallet-evm.js",
-            "/exchange-exec.js",
         ] {
             let (script, content_type) =
                 static_asset(asset).unwrap_or_else(|| panic!("{asset} is embedded"));
@@ -7640,6 +7652,15 @@ mod tests {
         let evm = std::str::from_utf8(evm).expect("exchange-quote-evm.js is UTF-8");
         assert!(evm.contains("d06ca61f"));
         assert!(evm.contains("eth_call"));
+        let (symbiosis, _) = static_asset("/exchange-quote-symbiosis.js").expect("/exchange-quote-symbiosis.js");
+        let symbiosis = std::str::from_utf8(symbiosis).expect("exchange-quote-symbiosis.js is UTF-8");
+        assert!(symbiosis.contains("RotorExchangeQuoteSymbiosis"));
+        assert!(symbiosis.contains("quoteSymbiosis"));
+        let (exec, _) = static_asset("/exchange-exec-cross.js").expect("/exchange-exec-cross.js");
+        let exec = std::str::from_utf8(exec).expect("exchange-exec-cross.js is UTF-8");
+        assert!(exec.contains("RotorExchangeExecCross"));
+        assert!(exec.contains("buildPlan"));
+        assert!(exec.contains("pollStatus"));
     }
 
     #[test]
