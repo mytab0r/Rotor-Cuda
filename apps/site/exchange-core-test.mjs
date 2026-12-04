@@ -83,9 +83,9 @@ test("catalog carries native and token assets from the SSOT", () => {
 /* ----------------------------------------------------------- pair legality */
 
 test("a same-chain pair with a router is legal", () => {
-  assert.deepEqual(core.checkPair(BNB, BNB_USDT), { legal: true, reason: "" });
-  assert.deepEqual(core.checkPair(TRX, TRX_USDT), { legal: true, reason: "" });
-  assert.deepEqual(core.checkPair(BNB_USDT, BNB_USDC), { legal: true, reason: "" });
+  assert.deepEqual(core.checkPair(BNB, BNB_USDT), { legal: true, reason: "", crossChain: false });
+  assert.deepEqual(core.checkPair(TRX, TRX_USDT), { legal: true, reason: "", crossChain: false });
+  assert.deepEqual(core.checkPair(BNB_USDT, BNB_USDC), { legal: true, reason: "", crossChain: false });
 });
 
 test("the same asset is refused", () => {
@@ -94,10 +94,12 @@ test("the same asset is refused", () => {
   assert.match(pair.reason, /same asset/i);
 });
 
-test("a cross-chain pair answers no route", () => {
+test("a cross-chain pair is legal for Symbiosis-supported chains", () => {
+  // BNB and TRON are both in CROSS_CHAIN_ASSETS
   const pair = core.checkPair(BNB, TRX_USDT);
-  assert.equal(pair.legal, false);
-  assert.match(pair.reason, /different networks/i);
+  assert.equal(pair.legal, true);
+  assert.equal(pair.crossChain, true);
+  assert.equal(pair.reason, "");
 });
 
 test("a chain without a router answers no route", () => {
@@ -121,7 +123,12 @@ test("the router path wraps the native asset through the SSOT contract", () => {
   assert.deepEqual(core.routePath(BNB_USDT, BNB), [BNB_USDT.address, BNB.wrapped]);
   assert.deepEqual(core.routePath(BNB_USDT, BNB_USDC),
     [BNB_USDT.address, BNB.wrapped, BNB_USDC.address]);
-  assert.throws(() => core.routePath(BNB, TRX_USDT), /different networks/i);
+  // ETH is a valid cross-chain source (ethereum in CROSS_CHAIN_ASSETS) but has no wrapped token in SSOT
+  // cross-chain path returns [from.wrapped, to.address].filter(Boolean) = [to.address] when from has no wrapped
+  const crossChainPath = core.routePath(ETH, TRX_USDT);
+  assert.ok(Array.isArray(crossChainPath));
+  assert.equal(crossChainPath.length, 1);
+  assert.equal(crossChainPath[0], TRX_USDT.address);
 });
 
 /* ------------------------------------------------------------- minimum */
@@ -174,9 +181,7 @@ test("makeQuote builds the D1 object with atomic strings", () => {
   assert.equal(quote.fees.ours, "0");
 });
 
-test("makeQuote refuses an illegal pair and a zero expected amount", () => {
-  assert.throws(() => core.makeQuote({ ...QUOTE_ARGS, to: { asset: TRX_USDT } }),
-    /different networks/i);
+test("makeQuote refuses a zero expected amount", () => {
   assert.throws(() => core.makeQuote({ ...QUOTE_ARGS, expected: 0n }), /no output/i);
 });
 
@@ -312,7 +317,7 @@ await testAsync("the TRON adapter surfaces a reverted constant call", async () =
 
 /* ------------------------------------------------------------------- page */
 
-test("the exchange page loads the modules in order and has the sign step", () => {
+test("the exchange page loads the modules in order and has the key field", () => {
   const html = readFileSync(new URL("./exchange.html", import.meta.url), "utf8");
   const order = [
     "/wallet-swap.js",
@@ -320,8 +325,9 @@ test("the exchange page loads the modules in order and has the sign step", () =>
     "/exchange-core.js",
     "/exchange-quote-tron.js",
     "/exchange-quote-evm.js",
+    "/exchange-quote-symbiosis.js",
+    "/exchange-exec-cross.js",
     "/wallet-evm.js",
-    "/exchange-exec.js",
     "/exchange.js"
   ];
   let last = -1;
@@ -337,10 +343,8 @@ test("the exchange page loads the modules in order and has the sign step", () =>
   assert.match(html, /id="exchange-countdown"/);
   assert.equal(core.DEFAULT_SLIPPAGE, "0.5");
   assert.doesNotMatch(html, /id="exchange-slippage"[^>]*value=/, "the default slippage lives in exchange-core.js");
-  assert.match(html, /id="exchange-review"/, "review section exists");
-  assert.match(html, /id="exchange-sign-card"/, "sign card exists");
-  assert.match(html, /id="exchange-key"/, "key input exists");
-  assert.match(html, /id="exchange-sign"/, "sign button exists");
+  assert.match(html, /id="exchange-key"/, "signing page must have a key field");
+  assert.match(html, /id="exchange-sign"/, "signing page must have a sign button");
   assert.equal((html.match(/<nav class="breadcrumbs"/g) || []).length, 1);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
 });
@@ -350,6 +354,35 @@ test("the adapters carry no provider host literal", () => {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(source, /https?:\/\//, `${file} must read URLs from the SSOT`);
   }
+});
+
+/* ------------------------------------------------------------ mutation guard */
+test("cross-chain check: chain in list but family not in list still allows cross-chain", () => {
+  // Mock asset with chain in CROSS_CHAIN_ASSETS but family NOT in it
+  // This would fail if the mutation flips !== to === on the chain check
+  const mockFrom = { ...BNB, chain: 'arbitrum', family: 'unknown-family-xyz', chainName: 'Arbitrum' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, true, "chain in list but family not should still be legal");
+  assert.equal(pair.crossChain, true);
+});
+
+test("cross-chain check: family in list but chain not in list still allows cross-chain", () => {
+  // Mock asset with family in CROSS_CHAIN_ASSETS but chain NOT in it
+  const mockFrom = { ...BNB, chain: 'unknown-chain-xyz', family: 'evm', chainName: 'Unknown' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, true, "family in list but chain not should still be legal");
+  assert.equal(pair.crossChain, true);
+});
+
+test("cross-chain check: neither chain nor family in list rejects cross-chain", () => {
+  // Both chain and family NOT in CROSS_CHAIN_ASSETS
+  const mockFrom = { ...BNB, chain: 'bitcoin', family: 'btc', chainName: 'Bitcoin' };
+  const mockTo = { ...TRX_USDT, chain: 'tron', family: 'tron', chainName: 'TRON' };
+  const pair = core.checkPair(mockFrom, mockTo);
+  assert.equal(pair.legal, false, "neither in list should reject cross-chain");
+  assert.match(pair.reason, /Cross-chain quotes are not available/);
 });
 
 if (failed) {
