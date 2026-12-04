@@ -136,7 +136,8 @@ const EXCHANGE_JS: &str = include_str!("../../apps/site/exchange.js");
 const EXCHANGE_CORE_JS: &str = include_str!("../../apps/site/exchange-core.js");
 const EXCHANGE_QUOTE_TRON_JS: &str = include_str!("../../apps/site/exchange-quote-tron.js");
 const EXCHANGE_QUOTE_EVM_JS: &str = include_str!("../../apps/site/exchange-quote-evm.js");
-const EXCHANGE_QUOTE_SYMBIOSIS_JS: &str = include_str!("../../apps/site/exchange-quote-symbiosis.js");
+const EXCHANGE_QUOTE_SYMBIOSIS_JS: &str =
+    include_str!("../../apps/site/exchange-quote-symbiosis.js");
 const EXCHANGE_EXEC_CROSS_JS: &str = include_str!("../../apps/site/exchange-exec-cross.js");
 const TRON_TX_JS: &str = include_str!("../../apps/site/tron-tx.js");
 const EXCHANGE_EXEC_JS: &str = include_str!("../../apps/site/exchange-exec.js");
@@ -7652,8 +7653,10 @@ mod tests {
         let evm = std::str::from_utf8(evm).expect("exchange-quote-evm.js is UTF-8");
         assert!(evm.contains("d06ca61f"));
         assert!(evm.contains("eth_call"));
-        let (symbiosis, _) = static_asset("/exchange-quote-symbiosis.js").expect("/exchange-quote-symbiosis.js");
-        let symbiosis = std::str::from_utf8(symbiosis).expect("exchange-quote-symbiosis.js is UTF-8");
+        let (symbiosis, _) =
+            static_asset("/exchange-quote-symbiosis.js").expect("/exchange-quote-symbiosis.js");
+        let symbiosis =
+            std::str::from_utf8(symbiosis).expect("exchange-quote-symbiosis.js is UTF-8");
         assert!(symbiosis.contains("RotorExchangeQuoteSymbiosis"));
         assert!(symbiosis.contains("quoteSymbiosis"));
         let (exec, _) = static_asset("/exchange-exec-cross.js").expect("/exchange-exec-cross.js");
